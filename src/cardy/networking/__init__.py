@@ -7,6 +7,7 @@ from cardy.networking.client import (
     ClientValidationError,
     ConnectionClosedError,
 )
+from cardy.networking.disconnect import DisconnectCoordinator
 from cardy.networking.errors import (
     ErrorPayload,
     ErrorResponder,
@@ -38,6 +39,7 @@ from cardy.networking.server import (
     MessageHandler,
     ServerConfig,
 )
+from cardy.networking.shutdown import GameOverCoordinator, ShutdownMode
 
 __all__ = [
     "CardyClient",
@@ -46,10 +48,12 @@ __all__ = [
     "ClientError",
     "ClientValidationError",
     "ConnectionClosedError",
+    "DisconnectCoordinator",
     "DisconnectHandler",
     "ErrorNotifier",
     "ErrorPayload",
     "ErrorResponder",
+    "GameOverCoordinator",
     "GameOverNotifier",
     "GameSessionRouter",
     "LobbyError",
@@ -57,6 +61,7 @@ __all__ = [
     "LobbyPlayer",
     "MessageHandler",
     "ServerConfig",
+    "ShutdownMode",
     "StateBroadcaster",
     "StateNotifier",
     "format_error",
