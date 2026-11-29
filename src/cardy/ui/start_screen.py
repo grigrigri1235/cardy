@@ -155,14 +155,14 @@ def _start_host_session(
     )
 
     server.start()
-    bound_port = server.port
-    connect_host = _resolve_connect_host(clean_bind_host)
-
-    if on_server_started is not None:
-        on_server_started(clean_bind_host, bound_port, connect_host, bound_port)
-
     client = CardyClient()
     try:
+        bound_port = server.port
+        connect_host = _resolve_connect_host(clean_bind_host)
+
+        if on_server_started is not None:
+            on_server_started(clean_bind_host, bound_port, connect_host, bound_port)
+
         client.connect(
             host=connect_host,
             port=bound_port,
