@@ -516,3 +516,87 @@ def test_reconnect_after_close_succeeds() -> None:
         assert client.username == "Alice2"
         assert client.is_host is False
         client.close()
+
+
+def test_client_close_joins_recv_thread_on_concurrent_server_stop() -> None:
+    """Regression test: client.close() must not return while cardy-client-* is still alive."""
+    from cardy.networking.server import CardyServer
+
+    def _alive_client_threads() -> list[threading.Thread]:
+        return [
+            t
+            for t in threading.enumerate()
+            if t.is_alive() and t.name.startswith("cardy-client-")
+        ]
+
+    for trial in range(20):
+        entered_disconnect = threading.Event()
+        with CardyServer(socket_timeout=0.05) as server:
+            def _on_disconnect(_exc: Exception | None) -> None:
+                entered_disconnect.set()
+                time.sleep(0.02)
+
+            client = CardyClient(on_disconnect=_on_disconnect)
+            client.connect(server.host, server.port, f"Alice{trial}")
+
+            if trial % 2 == 0:
+                # Race server.stop() and client.close() concurrently on a barrier
+                barrier = threading.Barrier(2)
+                stop_errors: list[BaseException] = []
+
+                def _stop_server() -> None:
+                    try:
+                        barrier.wait(timeout=3.0)
+                        server.stop()
+                    except BaseException as exc:  # pragma: no cover
+                        stop_errors.append(exc)
+
+                stopper = threading.Thread(target=_stop_server)
+                stopper.start()
+                barrier.wait(timeout=3.0)
+                client.close()
+                assert _alive_client_threads() == [], (
+                    f"Trial {trial}: cardy-client-* thread still alive after close()"
+                )
+                stopper.join(timeout=3.0)
+                assert stop_errors == []
+            else:
+                # Stop server first and call client.close() while _recv_loop is inside on_disconnect
+                server.stop()
+                assert entered_disconnect.wait(timeout=2.0)
+                client.close()
+                assert _alive_client_threads() == [], (
+                    f"Trial {trial}: cardy-client-* thread still alive after close()"
+                )
+
+
+def test_client_close_inside_on_disconnect_does_not_deadlock() -> None:
+    """Calling client.close() from inside on_disconnect must return without self-join error."""
+    from cardy.networking.server import CardyServer
+
+    callback_done = threading.Event()
+    callback_errors: list[BaseException] = []
+    client_box: list[CardyClient] = []
+
+    def _on_disconnect(_exc: Exception | None) -> None:
+        try:
+            client_box[0].close()
+        except BaseException as exc:  # pragma: no cover
+            callback_errors.append(exc)
+        finally:
+            callback_done.set()
+
+    with CardyServer(socket_timeout=0.05) as server:
+        client = CardyClient(on_disconnect=_on_disconnect)
+        client_box.append(client)
+        client.connect(server.host, server.port, "Alice")
+        server.stop()
+        assert callback_done.wait(timeout=3.0)
+        assert callback_errors == []
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if not any(t.is_alive() and t.name.startswith("cardy-client-") for t in threading.enumerate()):
+            break
+        time.sleep(0.01)
+    assert not any(t.is_alive() and t.name.startswith("cardy-client-") for t in threading.enumerate())
