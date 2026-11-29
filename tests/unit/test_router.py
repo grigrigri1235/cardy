@@ -300,7 +300,12 @@ def test_default_state_notifier_fallback_broadcasts_state_update() -> None:
             s2 = _recv_until_type(c2, MessageType.STATE_UPDATE)
             assert s1["phase"] == "PLAYING"
             assert s1["active_player_id"] == "player-1"
-            assert s2 == s1
+            assert s2["phase"] == "PLAYING"
+            assert s2["active_player_id"] == "player-1"
+            assert s1["you"]["player_id"] == "player-1"
+            assert s2["you"]["player_id"] == "player-2"
+            assert s1["players"] == s2["players"]
+            assert s1["table"] == s2["table"]
 
 
 # ---------------------------------------------------------------------------
