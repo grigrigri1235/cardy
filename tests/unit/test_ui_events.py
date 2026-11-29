@@ -1,0 +1,795 @@
+"""Unit and TCP end-to-end tests for UI event wiring (Issue #33)."""
+
+from __future__ import annotations
+
+import ast
+from collections import deque
+from pathlib import Path
+import threading
+import time
+from typing import Any
+
+import pytest
+
+from cardy.contracts.config import GameConfig
+from cardy.contracts.engine import GamePhase
+from cardy.networking.client import CardyClient, ClientError, ConnectionClosedError
+from cardy.networking.lobby import LobbyManager
+from cardy.networking.router import GameSessionRouter
+from cardy.networking.server import CardyServer, ServerConfig
+from cardy.networking.shutdown import ShutdownMode
+from cardy.protocol.messages import MessageType, WireMessage
+from cardy.ui.events import (
+    GameSessionUIResult,
+    TableEventController,
+    run_table_session,
+)
+from tests.doubles.fake_engine import FakeGameEngine
+
+
+class _FakeTableClient:
+    """Minimal in-memory client double matching the CardyClient surface used by events.py."""
+
+    def __init__(
+        self,
+        player_id: str = "player-1",
+        incoming: list[WireMessage | None] | None = None,
+        *,
+        connected: bool = True,
+        send_error: Exception | None = None,
+    ) -> None:
+        self.player_id = player_id
+        self.is_connected = connected
+        self._incoming: deque[WireMessage | None] = deque(incoming or [])
+        self.sent_cards: list[str] = []
+        self._send_error = send_error
+
+    def receive(self, timeout: float | None = None) -> WireMessage | None:  # noqa: ARG002
+        if not self._incoming:
+            self.is_connected = False
+            return None
+        item = self._incoming.popleft()
+        if item is None and not self._incoming:
+            # Allow tests to mark disconnect via None when connected=False,
+            # or simulate transient timeout when connected=True and more items follow.
+            pass
+        return item
+
+    def send_play_card(self, card_id: str) -> None:
+        if self._send_error is not None:
+            raise self._send_error
+        self.sent_cards.append(card_id)
+
+
+class _ScriptedTimeoutClient(_FakeTableClient):
+    """Fake client where explicit (item, next_connected) pairs control timeout vs EOF."""
+
+    def __init__(
+        self,
+        player_id: str = "player-1",
+        steps: list[tuple[WireMessage | None, bool]] | None = None,
+    ) -> None:
+        super().__init__(player_id=player_id, connected=True)
+        self._steps: deque[tuple[WireMessage | None, bool]] = deque(steps or [])
+
+    def receive(self, timeout: float | None = None) -> WireMessage | None:  # noqa: ARG002
+        if not self._steps:
+            self.is_connected = False
+            return None
+        item, next_connected = self._steps.popleft()
+        self.is_connected = next_connected
+        return item
+
+
+def _make_state_payload(
+    *,
+    phase: str = "PLAYING",
+    local_id: str = "player-1",
+    local_name: str = "Alice",
+    hand_ids: list[str] | None = None,
+    active_player_id: str | None = "player-1",
+    winner_id: str | None = None,
+    top_card_id: str | None = None,
+    table_count: int = 0,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    resolved_hand = ["a1", "a2"] if hand_ids is None else hand_ids
+    payload: dict[str, Any] = {
+        "phase": phase,
+        "you": {
+            "player_id": local_id,
+            "username": local_name,
+            "hand": [{"card_id": cid} for cid in resolved_hand],
+        },
+        "players": [
+            {
+                "player_id": "player-1",
+                "username": "Alice",
+                "card_count": len(resolved_hand) if local_id == "player-1" else 2,
+                "is_active": active_player_id == "player-1",
+            },
+            {
+                "player_id": "player-2",
+                "username": "Bob",
+                "card_count": len(resolved_hand) if local_id == "player-2" else 2,
+                "is_active": active_player_id == "player-2",
+            },
+        ],
+        "active_player_id": active_player_id,
+        "winner_id": winner_id,
+        "table": {
+            "cards": [{"card_id": top_card_id}] if top_card_id is not None else [],
+            "top_card": {"card_id": top_card_id} if top_card_id is not None else None,
+            "count": table_count,
+        },
+    }
+    if reason is not None:
+        payload["reason"] = reason
+    return payload
+
+
+def _make_scripted_io(
+    responses: list[str | BaseException],
+) -> tuple[Any, list[str], list[str]]:
+    iterator = iter(responses)
+    outputs: list[str] = []
+    prompts: list[str] = []
+
+    def _input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        outputs.append(prompt)
+        try:
+            item = next(iterator)
+        except StopIteration as exc:
+            raise AssertionError(
+                f"Unexpected extra prompt {prompt!r}; outputs={outputs!r}"
+            ) from exc
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def _output(text: str = "") -> None:
+        outputs.append(str(text))
+
+    return _input, outputs, prompts
+
+
+def _recv_until_type(
+    client: CardyClient, msg_type: MessageType, timeout: float = 3.0
+) -> WireMessage:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        remaining = max(0.05, deadline - time.monotonic())
+        msg = client.receive(timeout=remaining)
+        if msg is None:
+            if not client.is_connected:
+                break
+            continue
+        if msg.type is msg_type:
+            return msg
+    raise AssertionError(f"Timed out waiting for {msg_type.value}.")
+
+
+def _wait_until(predicate: Any, timeout: float = 3.0, interval: float = 0.01) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return bool(predicate())
+
+
+def _active_cardy_threads() -> list[threading.Thread]:
+    return [
+        t
+        for t in threading.enumerate()
+        if t.is_alive()
+        and (
+            t.name.startswith("cardy-server-")
+            or t.name.startswith("cardy-client-")
+            or t.name.startswith("cardy-gameover-")
+        )
+    ]
+
+
+def test_events_module_respects_r5_decoupling_and_windows_constraints() -> None:
+    module_path = (
+        Path(__file__).resolve().parents[2] / "src" / "cardy" / "ui" / "events.py"
+    )
+    source = module_path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    imported_modules: set[str] = set()
+    imported_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported_modules.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                imported_modules.add(node.module)
+            for alias in node.names:
+                imported_names.add(alias.name)
+
+    forbidden_prefixes = ("tests", "tkinter", "pygame", "readline", "select")
+    for mod in imported_modules:
+        assert not any(
+            mod == prefix or mod.startswith(f"{prefix}.")
+            for prefix in forbidden_prefixes
+        ), f"Forbidden module imported in events.py: {mod}"
+    assert "FakeGameEngine" not in imported_names
+    assert "FakeGame" not in source
+
+
+def test_controller_argument_validation() -> None:
+    client = _FakeTableClient()
+    with pytest.raises(ValueError, match="client"):
+        run_table_session(None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="input_fn"):
+        run_table_session(client, input_fn="not-callable")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="output_fn"):
+        run_table_session(client, output_fn="not-callable")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="initial_state"):
+        run_table_session(client, initial_state=["bad"])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="initial_game_over"):
+        run_table_session(client, initial_game_over="bad")  # type: ignore[arg-type]
+    for bad_timeout in (0, -0.5, True, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="receive_timeout"):
+            run_table_session(client, receive_timeout=bad_timeout)  # type: ignore[arg-type]
+
+
+def test_initial_game_over_shortcut_renders_notice_and_returns() -> None:
+    client = _FakeTableClient(player_id="player-1")
+    outputs: list[str] = []
+
+    def _forbidden_input(_prompt: str) -> str:
+        raise AssertionError("input_fn must not be called when initial_game_over is set")
+
+    game_over_payload = {
+        "phase": "FINISHED",
+        "reason": "insufficient_players",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=_forbidden_input,
+        output_fn=outputs.append,
+        initial_game_over=game_over_payload,
+    )
+
+    assert isinstance(result, GameSessionUIResult)
+    assert result.game_over == game_over_payload
+    assert result.disconnected is False
+    assert result.quit_requested is False
+    assert client.sent_cards == []
+    assert any("YOU WIN! (Alice (player-1))" in line for line in outputs)
+
+
+def test_out_of_turn_disables_card_selection_and_waits_for_turn_or_game_over() -> None:
+    opp_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-2",
+        hand_ids=["a1", "a2"],
+    )
+    own_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-1",
+        hand_ids=["a1", "a2"],
+        top_card_id="b1",
+        table_count=1,
+    )
+    game_over = {
+        "phase": "FINISHED",
+        "reason": "empty_hand",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+
+    # Include a transient receive timeout (None with is_connected=True) while out of turn
+    client = _ScriptedTimeoutClient(
+        player_id="player-1",
+        steps=[
+            (None, True),
+            (WireMessage(MessageType.STATE_UPDATE, own_turn), True),
+            (WireMessage(MessageType.GAME_OVER, game_over), True),
+        ],
+    )
+
+    prompts: list[str] = []
+    outputs: list[str] = []
+
+    def _input(prompt: str) -> str:
+        prompts.append(prompt)
+        # Must only be called AFTER own_turn has been rendered (never during out-of-turn)
+        assert any("Not your turn" in line for line in outputs)
+        assert any(">>> YOUR TURN <<<" in line for line in outputs)
+        return "1"
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=_input,
+        output_fn=outputs.append,
+        initial_state=opp_turn,
+        receive_timeout=0.05,
+    )
+
+    assert len(prompts) == 1
+    assert client.sent_cards == ["a1"]
+    assert result.game_over == game_over
+    assert result.disconnected is False
+    assert result.quit_requested is False
+    # Out-of-turn screen rendered once (not duplicated across transient timeout)
+    assert len([line for line in outputs if "Not your turn" in line]) == 1
+    assert any("card selection is disabled" in line.lower() for line in outputs)
+    assert any("YOU WIN!" in line for line in outputs)
+
+
+def test_in_turn_selection_by_index_and_by_card_id_sends_play_card() -> None:
+    turn1 = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-1",
+        hand_ids=["card-alpha", "card-beta"],
+    )
+    turn2 = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-1",
+        hand_ids=["card-beta"],
+        top_card_id="card-alpha",
+        table_count=1,
+    )
+    game_over = {
+        "phase": "FINISHED",
+        "reason": "empty_hand",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+
+    client = _ScriptedTimeoutClient(
+        player_id="player-1",
+        steps=[
+            (WireMessage(MessageType.STATE_UPDATE, turn1), True),
+            (WireMessage(MessageType.STATE_UPDATE, turn2), True),
+            (WireMessage(MessageType.GAME_OVER, game_over), True),
+        ],
+    )
+    # First select by 1-based index ("1" -> "card-alpha"), then by exact card_id ("card-beta")
+    input_fn, outputs, prompts = _make_scripted_io([" 1 ", " card-beta "])
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=None,
+        receive_timeout=0.05,
+    )
+
+    assert len(prompts) == 2
+    assert client.sent_cards == ["card-alpha", "card-beta"]
+    assert result.game_over == game_over
+    assert result.last_state == turn2
+    assert any("Waiting for game state from server" in line for line in outputs)
+    assert any("GAME OVER" in line for line in outputs)
+
+
+def test_invalid_local_card_choice_reprompts_without_network_send() -> None:
+    own_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-1",
+        hand_ids=["a1", "a2"],
+    )
+    game_over = {
+        "phase": "FINISHED",
+        "reason": "empty_hand",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+
+    client = _ScriptedTimeoutClient(
+        player_id="player-1",
+        steps=[(WireMessage(MessageType.GAME_OVER, game_over), True)],
+    )
+    input_fn, outputs, prompts = _make_scripted_io(["", "0", "3", "bad-card", "2"])
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=own_turn,
+        receive_timeout=0.05,
+    )
+
+    assert len(prompts) == 5
+    assert client.sent_cards == ["a2"]
+    assert len([line for line in outputs if "Invalid card selection" in line]) == 4
+    assert result.game_over == game_over
+
+
+def test_error_payload_displayed_cleanly_and_turn_recovered() -> None:
+    own_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-1",
+        hand_ids=["a1", "a2"],
+    )
+    game_over = {
+        "phase": "FINISHED",
+        "reason": "empty_hand",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+
+    client = _ScriptedTimeoutClient(
+        player_id="player-1",
+        steps=[
+            (
+                WireMessage(
+                    MessageType.ERROR,
+                    {"code": "INVALID_CARD", "message": "Card 'a1' is blocked by rule."},
+                ),
+                True,
+            ),
+            (WireMessage(MessageType.GAME_OVER, game_over), True),
+        ],
+    )
+    input_fn, outputs, prompts = _make_scripted_io(["1", "2"])
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=own_turn,
+        receive_timeout=0.05,
+    )
+
+    assert len(prompts) == 2
+    assert client.sent_cards == ["a1", "a2"]
+    assert "[ERROR:INVALID_CARD] Card 'a1' is blocked by rule." in outputs
+    assert result.game_over == game_over
+
+
+def test_error_payload_received_while_out_of_turn_displays_and_continues() -> None:
+    opp_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-2",
+        hand_ids=["a1"],
+    )
+    game_over = {
+        "phase": "FINISHED",
+        "reason": "empty_hand",
+        "winner_id": "player-2",
+        "winner_username": "Bob",
+    }
+    client = _ScriptedTimeoutClient(
+        player_id="player-1",
+        steps=[
+            (
+                WireMessage(
+                    MessageType.ERROR,
+                    {"code": "OUT_OF_TURN", "message": "Wait for Bob."},
+                ),
+                True,
+            ),
+            (WireMessage(MessageType.GAME_OVER, game_over), True),
+        ],
+    )
+
+    outputs: list[str] = []
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=lambda _p: (_ for _ in ()).throw(AssertionError("should not prompt")),
+        output_fn=outputs.append,
+        initial_state=opp_turn,
+        receive_timeout=0.05,
+    )
+
+    assert "[ERROR:OUT_OF_TURN] Wait for Bob." in outputs
+    assert any("Winner is Bob (player-2)." in line for line in outputs)
+    assert result.game_over == game_over
+
+
+@pytest.mark.parametrize("quit_input", ["q", "Q", "quit", "  QUIT  "])
+def test_quit_command_exits_cleanly(quit_input: str) -> None:
+    own_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-1",
+        hand_ids=["a1"],
+    )
+    client = _FakeTableClient(player_id="player-1")
+    input_fn, outputs, _prompts = _make_scripted_io([quit_input])
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=own_turn,
+    )
+
+    assert result.quit_requested is True
+    assert result.disconnected is False
+    assert result.game_over is None
+    assert result.last_state == own_turn
+    assert client.sent_cards == []
+
+
+@pytest.mark.parametrize("exc", [EOFError(), KeyboardInterrupt()])
+def test_eof_and_keyboard_interrupt_exit_cleanly(exc: BaseException) -> None:
+    own_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-1",
+        hand_ids=["a1"],
+    )
+    client = _FakeTableClient(player_id="player-1")
+    input_fn, outputs, _prompts = _make_scripted_io([exc])
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=own_turn,
+    )
+
+    assert result.quit_requested is True
+    assert result.disconnected is False
+    assert result.game_over is None
+    assert client.sent_cards == []
+    assert any("Exiting table session" in line for line in outputs)
+
+
+def test_disconnect_resilience_across_wait_and_send() -> None:
+    # 1. Disconnect while waiting for initial state
+    c_init = _ScriptedTimeoutClient(player_id="player-1", steps=[(None, False)])
+    outputs_init: list[str] = []
+    res_init = run_table_session(
+        c_init,  # type: ignore[arg-type]
+        output_fn=outputs_init.append,
+        receive_timeout=0.05,
+    )
+    assert res_init.disconnected is True
+    assert res_init.quit_requested is False
+    assert res_init.game_over is None
+    assert any("Disconnected from server" in line for line in outputs_init)
+
+    # 2. Disconnect while waiting out of turn
+    opp_turn = _make_state_payload(local_id="player-1", active_player_id="player-2")
+    c_opp = _ScriptedTimeoutClient(player_id="player-1", steps=[(None, False)])
+    outputs_opp: list[str] = []
+    res_opp = run_table_session(
+        c_opp,  # type: ignore[arg-type]
+        output_fn=outputs_opp.append,
+        initial_state=opp_turn,
+        receive_timeout=0.05,
+    )
+    assert res_opp.disconnected is True
+    assert res_opp.last_state == opp_turn
+
+    # 3. ConnectionClosedError when sending PLAY_CARD
+    own_turn = _make_state_payload(local_id="player-1", active_player_id="player-1")
+    c_send_err = _FakeTableClient(
+        player_id="player-1",
+        send_error=ConnectionClosedError("socket closed"),
+    )
+    input_fn, outputs_send, _ = _make_scripted_io(["1"])
+    res_send = run_table_session(
+        c_send_err,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs_send.append,
+        initial_state=own_turn,
+    )
+    assert res_send.disconnected is True
+    assert res_send.last_state == own_turn
+
+    # 4. Generic ClientError when sending PLAY_CARD allows recovery
+    class _RecoveringClient(_FakeTableClient):
+        def __init__(self) -> None:
+            super().__init__(
+                player_id="player-1",
+                incoming=[
+                    WireMessage(
+                        MessageType.GAME_OVER,
+                        {
+                            "phase": "FINISHED",
+                            "reason": "empty_hand",
+                            "winner_id": "player-1",
+                            "winner_username": "Alice",
+                        },
+                    )
+                ],
+            )
+            self._attempts = 0
+
+        def send_play_card(self, card_id: str) -> None:
+            self._attempts += 1
+            if self._attempts == 1:
+                raise ClientError("transient send error", code="SEND_FAIL")
+            super().send_play_card(card_id)
+
+    c_rec = _RecoveringClient()
+    in_rec, out_rec, _ = _make_scripted_io(["1", "1"])
+    res_rec = run_table_session(
+        c_rec,  # type: ignore[arg-type]
+        input_fn=in_rec,
+        output_fn=out_rec.append,
+        initial_state=own_turn,
+        receive_timeout=0.05,
+    )
+    assert res_rec.game_over is not None
+    assert any("Failed to send card selection" in line for line in out_rec)
+
+
+def test_finished_phase_in_state_update_handles_game_over_or_synthesizes_notice() -> None:
+    finished_state = _make_state_payload(
+        phase="FINISHED",
+        local_id="player-1",
+        hand_ids=[],
+        active_player_id=None,
+        winner_id="player-2",
+        reason="empty_hand",
+    )
+
+    # Case A: GAME_OVER follows STATE_UPDATE(phase="FINISHED")
+    go_payload = {
+        "phase": "FINISHED",
+        "reason": "empty_hand",
+        "winner_id": "player-2",
+        "winner_username": "Bob",
+    }
+    c_with_go = _ScriptedTimeoutClient(
+        player_id="player-1",
+        steps=[(WireMessage(MessageType.GAME_OVER, go_payload), True)],
+    )
+    out_a: list[str] = []
+    res_a = run_table_session(
+        c_with_go,  # type: ignore[arg-type]
+        input_fn=lambda _p: (_ for _ in ()).throw(AssertionError("must not prompt")),
+        output_fn=out_a.append,
+        initial_state=finished_state,
+        receive_timeout=0.1,
+    )
+    assert res_a.game_over == go_payload
+    assert any("Winner is Bob (player-2)." in line for line in out_a)
+
+    # Case B: Connection closes right after STATE_UPDATE(phase="FINISHED") without GAME_OVER
+    c_no_go = _ScriptedTimeoutClient(
+        player_id="player-1",
+        steps=[(None, False)],
+    )
+    out_b: list[str] = []
+    res_b = run_table_session(
+        c_no_go,  # type: ignore[arg-type]
+        input_fn=lambda _p: (_ for _ in ()).throw(AssertionError("must not prompt")),
+        output_fn=out_b.append,
+        initial_state=finished_state,
+        receive_timeout=0.1,
+    )
+    assert res_b.game_over == {
+        "phase": "FINISHED",
+        "reason": "empty_hand",
+        "winner_id": "player-2",
+        "winner_username": "Bob",
+    }
+    assert res_b.disconnected is True
+    assert any("Winner is Bob (player-2)." in line for line in out_b)
+
+
+def test_real_tcp_two_client_end_to_end_table_session() -> None:
+    config = GameConfig(
+        deck_size=52,
+        initial_hand_size=2,
+        min_players=2,
+        max_players=4,
+        game_name="ui-events-e2e",
+    )
+    server = CardyServer(ServerConfig(host="127.0.0.1", port=0, socket_timeout=0.05))
+    lobby = LobbyManager(config)
+    engine = FakeGameEngine(
+        config=config,
+        hands={
+            "player-1": ["alice-1", "alice-2"],
+            "player-2": ["bob-1", "bob-2"],
+        },
+    )
+    router = GameSessionRouter(
+        server,
+        engine,
+        lobby,
+        shutdown_mode=ShutdownMode.CLOSE,
+    )
+    assert router.game_over_coordinator is not None
+
+    server.start()
+    try:
+        with CardyClient() as c_alice, CardyClient() as c_bob:
+            c_alice.connect(server.host, server.port, "Alice")
+            c_bob.connect(server.host, server.port, "Bob")
+            _recv_until_type(c_alice, MessageType.LOBBY_UPDATE)
+            _recv_until_type(c_bob, MessageType.LOBBY_UPDATE)
+            c_alice.poll_messages()
+            c_bob.poll_messages()
+
+            c_alice.send_start_game()
+            init_alice = _recv_until_type(c_alice, MessageType.STATE_UPDATE).payload
+            init_bob = _recv_until_type(c_bob, MessageType.STATE_UPDATE).payload
+            assert init_alice["active_player_id"] == "player-1"
+            assert init_bob["active_player_id"] == "player-1"
+
+            # Alice plays turn 1 ("1" -> "alice-1"), then turn 3 ("alice-2") to win.
+            # Also feed an invalid choice ("99") before her second play to prove re-prompting.
+            alice_in, alice_out, alice_prompts = _make_scripted_io(
+                ["1", "99", "alice-2"]
+            )
+            # Bob plays turn 2 by exact card_id ("bob-1"); his input_fn must not be
+            # invoked until Alice finishes turn 1 and Bob becomes active.
+            bob_in, bob_out, bob_prompts = _make_scripted_io(["bob-1"])
+
+            results: dict[str, GameSessionUIResult] = {}
+            errors: list[BaseException] = []
+
+            def _run_alice() -> None:
+                try:
+                    controller = TableEventController(
+                        c_alice,
+                        input_fn=alice_in,
+                        output_fn=alice_out.append,
+                        initial_state=init_alice,
+                        receive_timeout=0.1,
+                    )
+                    assert controller.current_state == init_alice
+                    results["alice"] = controller.run()
+                except BaseException as exc:  # pragma: no cover - surfaced below
+                    errors.append(exc)
+
+            def _run_bob() -> None:
+                try:
+                    results["bob"] = run_table_session(
+                        c_bob,
+                        input_fn=bob_in,
+                        output_fn=bob_out.append,
+                        initial_state=init_bob,
+                        receive_timeout=0.1,
+                    )
+                except BaseException as exc:  # pragma: no cover - surfaced below
+                    errors.append(exc)
+
+            t_alice = threading.Thread(target=_run_alice, name="e2e-alice")
+            t_bob = threading.Thread(target=_run_bob, name="e2e-bob")
+            t_alice.start()
+            t_bob.start()
+            t_alice.join(timeout=5.0)
+            t_bob.join(timeout=5.0)
+
+            assert not t_alice.is_alive()
+            assert not t_bob.is_alive()
+            assert errors == []
+
+            assert len(alice_prompts) == 3
+            assert len(bob_prompts) == 1
+
+            expected_go = {
+                "phase": "FINISHED",
+                "reason": "empty_hand",
+                "winner_id": "player-1",
+                "winner_username": "Alice",
+            }
+            assert results["alice"].game_over == expected_go
+            assert results["alice"].disconnected is False
+            assert results["alice"].quit_requested is False
+            assert results["bob"].game_over == expected_go
+            assert results["bob"].disconnected is False
+            assert results["bob"].quit_requested is False
+
+            # Verify UI outputs on both clients
+            assert any("Invalid card selection" in line for line in alice_out)
+            assert any("Not your turn" in line for line in alice_out)
+            assert any("YOU WIN! (Alice (player-1))" in line for line in alice_out)
+
+            assert any("Not your turn" in line for line in bob_out)
+            assert any("Winner is Alice (player-1)." in line for line in bob_out)
+            assert any("Table Pile: 1 card(s) | Top Card: alice-1" in line for line in bob_out)
+            assert lobby.phase is GamePhase.FINISHED
+
+        assert router.game_over_coordinator.wait_for_shutdown(timeout=3.0)
+        assert not server.is_running
+        assert _wait_until(lambda: len(_active_cardy_threads()) == 0)
+    finally:
+        if server.is_running:
+            server.stop()
