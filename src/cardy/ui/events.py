@@ -250,7 +250,20 @@ class TableEventController:
 
             try:
                 raw_choice = self._input_fn(prompt)
-            except (EOFError, KeyboardInterrupt):
+            except KeyboardInterrupt:
+                self._output_fn("\nExiting table session.")
+                return GameSessionUIResult(
+                    last_state=self._current_state,
+                    quit_requested=True,
+                )
+            except EOFError:
+                eof_outcome, state_updated = self._consume_drained_messages(
+                    self._drain_queued_messages(allow_receive_fallback=False)
+                )
+                if eof_outcome is not None:
+                    return eof_outcome
+                if state_updated and _is_finished_phase(self._current_state):
+                    return self._handle_finished_state()
                 self._output_fn("\nExiting table session.")
                 return GameSessionUIResult(
                     last_state=self._current_state,
@@ -261,6 +274,14 @@ class TableEventController:
                 raw_choice = str(raw_choice)
             cleaned = raw_choice.strip()
 
+            pre_send_outcome, state_updated = self._consume_drained_messages(
+                self._drain_queued_messages(allow_receive_fallback=False)
+            )
+            if pre_send_outcome is not None:
+                return pre_send_outcome
+            if state_updated and _is_finished_phase(self._current_state):
+                return self._handle_finished_state()
+
             if cleaned.lower() in _QUIT_COMMANDS:
                 self._output_fn("Exiting table session.")
                 return GameSessionUIResult(
@@ -268,14 +289,7 @@ class TableEventController:
                     quit_requested=True,
                 )
 
-            pre_send_outcome, state_updated = self._consume_drained_messages(
-                self._drain_queued_messages(allow_receive_fallback=False)
-            )
-            if pre_send_outcome is not None:
-                return pre_send_outcome
             if state_updated:
-                if _is_finished_phase(self._current_state):
-                    return self._handle_finished_state()
                 return None
 
             selected_card_id = resolve_card_selection(raw_choice, hand_card_ids)
