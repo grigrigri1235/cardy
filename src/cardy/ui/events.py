@@ -268,6 +268,16 @@ class TableEventController:
                     quit_requested=True,
                 )
 
+            pre_send_outcome, state_updated = self._consume_drained_messages(
+                self._drain_queued_messages(allow_receive_fallback=False)
+            )
+            if pre_send_outcome is not None:
+                return pre_send_outcome
+            if state_updated:
+                if _is_finished_phase(self._current_state):
+                    return self._handle_finished_state()
+                return None
+
             selected_card_id = resolve_card_selection(raw_choice, hand_card_ids)
             if selected_card_id is None:
                 if hand_card_ids:
@@ -284,12 +294,28 @@ class TableEventController:
             try:
                 self._client.send_play_card(selected_card_id)
             except ConnectionClosedError:
+                closed_outcome, state_updated = self._consume_drained_messages(
+                    self._drain_queued_messages(allow_receive_fallback=True)
+                )
+                if closed_outcome is not None:
+                    return closed_outcome
+                if state_updated and _is_finished_phase(self._current_state):
+                    return self._handle_finished_state()
                 self._output_fn("Disconnected from server.")
                 return GameSessionUIResult(
                     last_state=self._current_state,
                     disconnected=True,
                 )
             except ClientError as exc:
+                err_outcome, state_updated = self._consume_drained_messages(
+                    self._drain_queued_messages(allow_receive_fallback=False)
+                )
+                if err_outcome is not None:
+                    return err_outcome
+                if state_updated:
+                    if _is_finished_phase(self._current_state):
+                        return self._handle_finished_state()
+                    return None
                 self._output_fn(f"Failed to send card selection: {exc}")
                 continue
 
@@ -345,6 +371,36 @@ class TableEventController:
             synthesized,
             disconnected=not self._client.is_connected,
         )
+
+    def _drain_queued_messages(
+        self, *, allow_receive_fallback: bool = False
+    ) -> list[WireMessage]:
+        poll_fn = getattr(self._client, "poll_messages", None)
+        if callable(poll_fn):
+            return list(poll_fn())
+        if not allow_receive_fallback:
+            return []
+        messages: list[WireMessage] = []
+        while True:
+            msg = self._client.receive(timeout=0)
+            if msg is None:
+                break
+            messages.append(msg)
+        return messages
+
+    def _consume_drained_messages(
+        self, messages: Sequence[WireMessage]
+    ) -> tuple[GameSessionUIResult | None, bool]:
+        state_updated = False
+        for msg in messages:
+            if msg.type is MessageType.GAME_OVER:
+                return self._emit_game_over(msg.payload), state_updated
+            if msg.type is MessageType.ERROR:
+                self._output_fn(format_error_notice(msg.payload))
+            elif msg.type is MessageType.STATE_UPDATE:
+                self._current_state = dict(msg.payload)
+                state_updated = True
+        return None, state_updated
 
     def _process_non_state_or_state_message(
         self, msg: WireMessage

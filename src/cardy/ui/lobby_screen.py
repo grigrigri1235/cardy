@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import math
 import time
 from typing import Any
 
@@ -305,9 +306,12 @@ def run_lobby_screen(
     if (
         isinstance(poll_timeout, bool)
         or not isinstance(poll_timeout, (int, float))
-        or poll_timeout <= 0
+        or not math.isfinite(poll_timeout)
+        or poll_timeout <= 0.0
     ):
-        raise ValueError(f"poll_timeout must be a positive number, got {poll_timeout!r}.")
+        raise ValueError(
+            f"poll_timeout must be a positive finite number, got {poll_timeout!r}."
+        )
     resolved_timeout = float(poll_timeout)
 
     latest_lobby: dict[str, Any] | None = (

@@ -672,3 +672,138 @@ def test_python_module_cardy_cli_smoke_help_and_quit() -> None:
     assert quit_proc.returncode == 0, quit_proc.stderr
     assert "=== Cardy Start Screen ===" in quit_proc.stdout
     assert "Goodbye!" in quit_proc.stdout
+
+
+def test_app_active_player_at_prompt_receives_forfeit_game_over_when_opponent_drops_tcp(
+    tmp_path: Path,
+) -> None:
+    """Regression test: active player blocked at input_fn gets forfeit GAME_OVER after CLOSE."""
+    cfg_path = _write_config(tmp_path, min_players=2, initial_hand_size=2)
+
+    port_ready = threading.Event()
+    joiner_in_lobby = threading.Event()
+    host_at_card_prompt = threading.Event()
+    server_stopped_after_forfeit = threading.Event()
+    bound_port: dict[str, int] = {}
+
+    host_outputs: list[str] = []
+    join_outputs: list[str] = []
+    results: dict[str, ConsoleAppResult] = {}
+    errors: list[BaseException] = []
+
+    host_responses = iter(["1", str(cfg_path), "Alice", "127.0.0.1", "0", "start"])
+
+    def _host_input(prompt: str = "") -> str:
+        if prompt.startswith("Lobby command"):
+            assert joiner_in_lobby.wait(timeout=5.0), "Timed out waiting for Bob"
+        if prompt.startswith("Select a card to play"):
+            host_at_card_prompt.set()
+            assert server_stopped_after_forfeit.wait(timeout=5.0), (
+                "Timed out waiting for forfeit GAME_OVER + server CLOSE"
+            )
+            return "1"
+        try:
+            return next(host_responses)
+        except StopIteration as exc:
+            raise AssertionError(f"Unexpected extra host prompt {prompt!r}") from exc
+
+    def _host_output(text: str = "") -> None:
+        line = str(text)
+        host_outputs.append(line)
+        parsed_port = _parse_join_port(line)
+        if parsed_port is not None:
+            bound_port["port"] = parsed_port
+        if "Alice (player-1) [HOST] (you)" in line and "port" in bound_port:
+            port_ready.set()
+
+    def _join_output(text: str = "") -> None:
+        line = str(text)
+        join_outputs.append(line)
+        if "Bob (player-2)" in line and "Waiting for host to start..." in line:
+            joiner_in_lobby.set()
+
+    def _run_host() -> None:
+        try:
+            results["host"] = run_app(
+                engine_factory=lambda cfg: FakeGameEngine(config=cfg),
+                shutdown_mode=ShutdownMode.CLOSE,
+                socket_timeout=0.05,
+                poll_timeout=0.05,
+                receive_timeout=0.1,
+                input_fn=_host_input,
+                output_fn=_host_output,
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    def _run_join() -> None:
+        try:
+            assert port_ready.wait(timeout=5.0), "Timed out waiting for host port"
+            from cardy.ui.start_screen import join_game
+
+            join_res = join_game(
+                "127.0.0.1",
+                bound_port["port"],
+                "Bob",
+                connect_timeout=3.0,
+            )
+            try:
+                from cardy.ui.lobby_screen import run_lobby_screen
+
+                lobby_res = run_lobby_screen(
+                    join_res.client,
+                    input_fn=lambda _p: (_ for _ in ()).throw(
+                        AssertionError("Non-host should not be prompted in lobby")
+                    ),
+                    output_fn=_join_output,
+                    poll_timeout=0.05,
+                )
+                assert lobby_res.started is True
+                assert host_at_card_prompt.wait(timeout=5.0)
+                # Abruptly close Bob's underlying TCP socket while Alice is at input_fn
+                if join_res.client._sock is not None:
+                    join_res.client._sock.close()
+            finally:
+                join_res.client.close()
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    t_host = threading.Thread(target=_run_host, name="ui-drop-host")
+    t_join = threading.Thread(target=_run_join, name="ui-drop-join")
+    t_host.start()
+    t_join.start()
+
+    t_join.join(timeout=10.0)
+    assert not t_join.is_alive()
+    # Wait until server accept thread has terminated under ShutdownMode.CLOSE
+    assert _wait_until(
+        lambda: not any(
+            t.name.startswith("cardy-server-") for t in _active_cardy_threads()
+        )
+    )
+    # Give host client's _recv_loop a moment to mark disconnected after receiving GAME_OVER
+    assert _wait_until(
+        lambda: not any(
+            t.name.startswith("cardy-client-") for t in _active_cardy_threads()
+        )
+    )
+    server_stopped_after_forfeit.set()
+
+    t_host.join(timeout=10.0)
+    assert not t_host.is_alive()
+    assert errors == []
+
+    host_res = results["host"]
+    assert host_res.started is True
+    assert host_res.disconnected is False
+    assert host_res.quit_requested is False
+    assert host_res.game_over == {
+        "phase": "FINISHED",
+        "reason": "insufficient_players",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+    assert sum("================== GAME OVER ==================" in line for line in host_outputs) == 1
+    assert any("YOU WIN! (Alice (player-1))" in line for line in host_outputs)
+    assert not any("Disconnected from server." in line for line in host_outputs)
+    assert _wait_until(lambda: len(_active_cardy_threads()) == 0)

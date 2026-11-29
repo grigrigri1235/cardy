@@ -229,10 +229,21 @@ def test_run_lobby_screen_validates_arguments() -> None:
     stub = _StubLobbyClient()
     with pytest.raises(ValueError, match="client"):
         run_lobby_screen(None)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="poll_timeout"):
-        run_lobby_screen(stub, poll_timeout=0)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="poll_timeout"):
-        run_lobby_screen(stub, poll_timeout=True)  # type: ignore[arg-type]
+    for bad_timeout in (
+        0,
+        0.0,
+        -1,
+        -0.5,
+        True,
+        False,
+        "0.5",
+        None,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+    ):
+        with pytest.raises(ValueError, match="poll_timeout"):
+            run_lobby_screen(stub, poll_timeout=bad_timeout)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("start_cmd", ["start", "START GAME", "s", "1"])

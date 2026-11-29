@@ -6,6 +6,7 @@ import ast
 import json
 from pathlib import Path
 import socket
+import threading
 import time
 from typing import Any
 
@@ -499,3 +500,53 @@ def test_join_game_direct_validation_and_default_join_host(tmp_path: Path) -> No
             host_res.client.close()
             if host_res.server is not None:
                 host_res.server.stop()
+
+
+def test_host_flow_stops_server_if_on_server_started_raises(tmp_path: Path) -> None:
+    from cardy.ui.start_screen import _start_host_session
+
+    cfg_path = _write_config_file(tmp_path / "interrupt_host.json")
+    config = GameConfig.from_json_file(cfg_path)
+
+    def _active_cardy_threads() -> list[threading.Thread]:
+        return [
+            t
+            for t in threading.enumerate()
+            if t.is_alive() and t.name.startswith("cardy-")
+        ]
+
+    # 1. Direct _start_host_session check with KeyboardInterrupt and RuntimeError
+    for exc in (KeyboardInterrupt(), RuntimeError("boom")):
+        def _failing_callback(*_args: Any, _exc: BaseException = exc) -> None:
+            raise _exc
+
+        with pytest.raises(type(exc)):
+            _start_host_session(
+                config=config,
+                username="Alice",
+                engine_factory=lambda cfg: FakeGameEngine(config=cfg),
+                socket_timeout=0.05,
+                on_server_started=_failing_callback,
+            )
+        assert _active_cardy_threads() == []
+
+    # 2. run_start_screen check when output_fn raises KeyboardInterrupt on "Server listening on"
+    outputs: list[str] = []
+    input_fn, _ = _make_scripted_io(["1", str(cfg_path), "Alice", "127.0.0.1", "0"])
+
+    def _interrupt_on_listen(text: str = "") -> None:
+        line = str(text)
+        outputs.append(line)
+        if "Server listening on" in line:
+            raise KeyboardInterrupt()
+
+    res = run_start_screen(
+        engine_factory=lambda cfg: FakeGameEngine(config=cfg),
+        socket_timeout=0.05,
+        input_fn=input_fn,
+        output_fn=_interrupt_on_listen,
+    )
+    assert res is None
+    assert any("Server listening on" in line for line in outputs)
+    assert any("Exiting Cardy." in line for line in outputs)
+    assert _active_cardy_threads() == []

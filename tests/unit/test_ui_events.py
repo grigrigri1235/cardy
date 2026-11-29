@@ -793,3 +793,231 @@ def test_real_tcp_two_client_end_to_end_table_session() -> None:
     finally:
         if server.is_running:
             server.stop()
+
+
+def test_local_turn_drains_queued_game_over_before_send_and_on_connection_closed() -> None:
+    own_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-1",
+        hand_ids=["a1", "a2"],
+    )
+    forfeit_go = {
+        "phase": "FINISHED",
+        "reason": "insufficient_players",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+
+    class _PollableTableClient(_FakeTableClient):
+        def __init__(
+            self,
+            *,
+            pre_send_msgs: list[WireMessage] | None = None,
+            on_send_msgs: list[WireMessage] | None = None,
+            send_error: Exception | None = None,
+        ) -> None:
+            super().__init__(player_id="player-1", send_error=send_error)
+            self._poll_batches: deque[list[WireMessage]] = deque(
+                [list(pre_send_msgs or []), list(on_send_msgs or [])]
+            )
+
+        def poll_messages(self) -> list[WireMessage]:
+            if not self._poll_batches:
+                return []
+            return self._poll_batches.popleft()
+
+    # Case 1: GAME_OVER arrives while waiting at input_fn (drained before send_play_card)
+    c_pre = _PollableTableClient(
+        pre_send_msgs=[WireMessage(MessageType.GAME_OVER, forfeit_go)]
+    )
+    in_pre, out_pre, _ = _make_scripted_io(["99"])
+    res_pre = run_table_session(
+        c_pre,  # type: ignore[arg-type]
+        input_fn=in_pre,
+        output_fn=out_pre.append,
+        initial_state=own_turn,
+        receive_timeout=0.05,
+    )
+    assert c_pre.sent_cards == []
+    assert res_pre.game_over == forfeit_go
+    assert res_pre.disconnected is False
+    assert sum("================== GAME OVER ==================" in line for line in out_pre) == 1
+
+    # Case 2: GAME_OVER queued when send_play_card raises ConnectionClosedError
+    finished_state = _make_state_payload(
+        phase="FINISHED",
+        local_id="player-1",
+        hand_ids=["a1", "a2"],
+        active_player_id=None,
+        winner_id="player-1",
+        reason="insufficient_players",
+    )
+    c_closed = _PollableTableClient(
+        pre_send_msgs=[],
+        on_send_msgs=[
+            WireMessage(MessageType.STATE_UPDATE, finished_state),
+            WireMessage(MessageType.GAME_OVER, forfeit_go),
+        ],
+        send_error=ConnectionClosedError("socket closed"),
+    )
+    in_closed, out_closed, _ = _make_scripted_io(["1"])
+    res_closed = run_table_session(
+        c_closed,  # type: ignore[arg-type]
+        input_fn=in_closed,
+        output_fn=out_closed.append,
+        initial_state=own_turn,
+        receive_timeout=0.05,
+    )
+    assert res_closed.game_over == forfeit_go
+    assert res_closed.last_state == finished_state
+    assert res_closed.disconnected is False
+    assert sum("================== GAME OVER ==================" in line for line in out_closed) == 1
+    assert not any("Disconnected from server." in line for line in out_closed)
+
+    # Case 3: ConnectionClosedError with only STATE_UPDATE(FINISHED) synthesizes GAME_OVER once
+    c_synth = _PollableTableClient(
+        pre_send_msgs=[],
+        on_send_msgs=[WireMessage(MessageType.STATE_UPDATE, finished_state)],
+        send_error=ConnectionClosedError("socket closed"),
+    )
+    c_synth.is_connected = False
+    in_synth, out_synth, _ = _make_scripted_io(["1"])
+    res_synth = run_table_session(
+        c_synth,  # type: ignore[arg-type]
+        input_fn=in_synth,
+        output_fn=out_synth.append,
+        initial_state=own_turn,
+        receive_timeout=0.05,
+    )
+    assert res_synth.game_over == {
+        "phase": "FINISHED",
+        "reason": "insufficient_players",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+    assert res_synth.disconnected is True
+    assert sum("================== GAME OVER ==================" in line for line in out_synth) == 1
+
+    # Case 4: STATE_UPDATE switching turn to opponent arrives while waiting at input_fn
+    opp_turn = _make_state_payload(
+        local_id="player-1",
+        active_player_id="player-2",
+        hand_ids=["a1", "a2"],
+    )
+    c_turn_changed = _PollableTableClient(
+        pre_send_msgs=[WireMessage(MessageType.STATE_UPDATE, opp_turn)]
+    )
+    c_turn_changed._incoming.append(WireMessage(MessageType.GAME_OVER, forfeit_go))
+    in_tc, out_tc, _ = _make_scripted_io(["1"])
+    res_tc = run_table_session(
+        c_turn_changed,  # type: ignore[arg-type]
+        input_fn=in_tc,
+        output_fn=out_tc.append,
+        initial_state=own_turn,
+        receive_timeout=0.05,
+    )
+    assert c_turn_changed.sent_cards == []
+    assert res_tc.game_over == forfeit_go
+    assert any("Not your turn" in line for line in out_tc)
+
+
+def test_real_tcp_active_player_at_prompt_receives_forfeit_game_over_on_disconnect_close() -> None:
+    config = GameConfig(
+        deck_size=52,
+        initial_hand_size=2,
+        min_players=2,
+        max_players=4,
+        game_name="ui-forfeit-at-prompt-e2e",
+    )
+    server = CardyServer(ServerConfig(host="127.0.0.1", port=0, socket_timeout=0.05))
+    lobby = LobbyManager(config)
+    engine = FakeGameEngine(
+        config=config,
+        hands={"player-1": ["alice-1", "alice-2"], "player-2": ["bob-1", "bob-2"]},
+    )
+    router = GameSessionRouter(
+        server,
+        engine,
+        lobby,
+        shutdown_mode=ShutdownMode.CLOSE,
+    )
+    assert router.game_over_coordinator is not None
+
+    server.start()
+    try:
+        c_alice = CardyClient()
+        c_bob = CardyClient()
+        try:
+            c_alice.connect(server.host, server.port, "Alice")
+            c_bob.connect(server.host, server.port, "Bob")
+            _recv_until_type(c_alice, MessageType.LOBBY_UPDATE)
+            _recv_until_type(c_bob, MessageType.LOBBY_UPDATE)
+            c_alice.poll_messages()
+            c_bob.poll_messages()
+
+            c_alice.send_start_game()
+            init_alice = _recv_until_type(c_alice, MessageType.STATE_UPDATE).payload
+            _recv_until_type(c_bob, MessageType.STATE_UPDATE)
+            assert init_alice["active_player_id"] == "player-1"
+
+            alice_at_prompt = threading.Event()
+            server_closed_after_forfeit = threading.Event()
+            alice_out: list[str] = []
+            alice_result: dict[str, GameSessionUIResult] = {}
+            errors: list[BaseException] = []
+
+            def _alice_input(prompt: str) -> str:
+                alice_out.append(prompt)
+                alice_at_prompt.set()
+                assert server_closed_after_forfeit.wait(timeout=5.0)
+                return "1"
+
+            def _run_alice() -> None:
+                try:
+                    alice_result["res"] = run_table_session(
+                        c_alice,
+                        input_fn=_alice_input,
+                        output_fn=alice_out.append,
+                        initial_state=init_alice,
+                        receive_timeout=0.05,
+                    )
+                except BaseException as exc:  # pragma: no cover - surfaced below
+                    errors.append(exc)
+
+            t_alice = threading.Thread(target=_run_alice, name="e2e-forfeit-alice")
+            t_alice.start()
+
+            assert alice_at_prompt.wait(timeout=5.0)
+            # Simulate abrupt opponent socket drop while Alice is blocked at input_fn
+            if c_bob._sock is not None:
+                c_bob._sock.close()
+            c_bob.close()
+
+            assert router.game_over_coordinator.wait_for_shutdown(timeout=5.0)
+            assert _wait_until(lambda: not c_alice.is_connected and not server.is_running)
+            server_closed_after_forfeit.set()
+
+            t_alice.join(timeout=5.0)
+            assert not t_alice.is_alive()
+            assert errors == []
+
+            res = alice_result["res"]
+            assert res.game_over == {
+                "phase": "FINISHED",
+                "reason": "insufficient_players",
+                "winner_id": "player-1",
+                "winner_username": "Alice",
+            }
+            assert res.disconnected is False
+            assert res.quit_requested is False
+            assert sum("================== GAME OVER ==================" in line for line in alice_out) == 1
+            assert any("YOU WIN! (Alice (player-1))" in line for line in alice_out)
+            assert not any("Disconnected from server." in line for line in alice_out)
+        finally:
+            c_bob.close()
+            c_alice.close()
+
+        assert _wait_until(lambda: len(_active_cardy_threads()) == 0)
+    finally:
+        if server.is_running:
+            server.stop()
