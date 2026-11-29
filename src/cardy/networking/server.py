@@ -78,6 +78,7 @@ class ClientConnection:
     reader: FrameReader = field(default_factory=FrameReader, repr=False)
     thread: threading.Thread | None = field(default=None, repr=False)
     closed: bool = False
+    disconnect_reason: str | None = None
     _send_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def close_socket(self) -> None:
@@ -288,6 +289,8 @@ class CardyServer:
                 pass
 
         for conn in active_conns:
+            if conn.disconnect_reason is None:
+                conn.disconnect_reason = "server_stop"
             conn.close_socket()
 
         current = threading.current_thread()
@@ -368,13 +371,18 @@ class CardyServer:
         envelope = make_message(msg_type, payload)
         excluded = set(exclude_conn_ids) if exclude_conn_ids else set()
         sent_count = 0
+        failed_conn_ids: list[str] = []
         for conn in self.connections:
             if conn.conn_id in excluded:
                 continue
             if joined_only and not conn.joined:
                 continue
-            if self._send_envelope(conn, envelope):
+            if self._send_envelope(conn, envelope, disconnect_on_error=False):
                 sent_count += 1
+            else:
+                failed_conn_ids.append(conn.conn_id)
+        for conn_id in failed_conn_ids:
+            self.disconnect_connection(conn_id, notify=True)
         return sent_count
 
     def broadcast_per_connection(
@@ -387,6 +395,7 @@ class CardyServer:
     ) -> int:
         """Send customized messages per connection using *payload_factory*."""
         sent_count = 0
+        failed_conn_ids: list[str] = []
         for conn in self.connections:
             if joined_only and not conn.joined:
                 continue
@@ -395,17 +404,29 @@ class CardyServer:
                 continue
             msg_type, payload = item
             envelope = make_message(msg_type, payload)
-            if self._send_envelope(conn, envelope):
+            if self._send_envelope(conn, envelope, disconnect_on_error=False):
                 sent_count += 1
+            else:
+                failed_conn_ids.append(conn.conn_id)
+        for conn_id in failed_conn_ids:
+            self.disconnect_connection(conn_id, notify=True)
         return sent_count
 
-    def disconnect_connection(self, conn_id: str, *, notify: bool = True) -> bool:
+    def disconnect_connection(
+        self,
+        conn_id: str,
+        *,
+        notify: bool = True,
+        reason: str | None = None,
+    ) -> bool:
         """Remove and close a client connection, optionally firing ``on_disconnect``."""
         with self._lock:
             conn = self._connections.pop(conn_id, None)
             on_disconnect = self._on_disconnect if notify else None
         if conn is None:
             return False
+        if conn.disconnect_reason is None:
+            conn.disconnect_reason = reason if reason is not None else "disconnected"
         conn.close_socket()
         if on_disconnect is not None:
             try:
@@ -414,19 +435,32 @@ class CardyServer:
                 logger.exception("Unhandled error in on_disconnect callback for %s.", conn_id)
         return True
 
-    def _send_envelope(self, conn: ClientConnection, envelope: dict[str, Any]) -> bool:
+    def _send_envelope(
+        self,
+        conn: ClientConnection,
+        envelope: dict[str, Any],
+        *,
+        disconnect_on_error: bool = True,
+    ) -> bool:
+        send_failed = False
         with conn._send_lock:
             if conn.closed:
-                return False
-            try:
-                send_message(
-                    conn.sock,
-                    envelope,
-                    max_bytes=self._config.max_frame_bytes,
-                )
-                return True
-            except OSError:
-                return False
+                send_failed = True
+            else:
+                try:
+                    send_message(
+                        conn.sock,
+                        envelope,
+                        max_bytes=self._config.max_frame_bytes,
+                    )
+                    return True
+                except OSError as exc:
+                    if conn.disconnect_reason is None:
+                        conn.disconnect_reason = f"send_error:{type(exc).__name__}"
+                    send_failed = True
+        if send_failed and disconnect_on_error:
+            self.disconnect_connection(conn.conn_id, notify=True)
+        return False
 
     def _send_error_safe(self, conn: ClientConnection, code: str, message: str) -> bool:
         """Send an ERROR frame, truncating the message if max_frame_bytes is small."""
@@ -444,63 +478,78 @@ class CardyServer:
         return False
 
     def _accept_loop(self) -> None:
-        while not self._stop_event.is_set():
-            with self._lock:
-                listen_sock = self._listen_sock
-            if listen_sock is None:
-                break
-
-            try:
-                client_sock, raw_addr = listen_sock.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                if self._stop_event.is_set():
+        try:
+            while not self._stop_event.is_set():
+                with self._lock:
+                    listen_sock = self._listen_sock
+                if listen_sock is None:
                     break
-                logger.exception("Accept loop socket error.")
-                break
 
-            if self._stop_event.is_set():
                 try:
-                    client_sock.close()
+                    client_sock, raw_addr = listen_sock.accept()
+                except TimeoutError:
+                    continue
+                except (ConnectionResetError, ConnectionAbortedError, InterruptedError):
+                    if self._stop_event.is_set():
+                        break
+                    continue
                 except OSError:
-                    pass
-                break
+                    if self._stop_event.is_set():
+                        break
+                    logger.exception("Accept loop socket error.")
+                    break
 
-            addr = (str(raw_addr[0]), int(raw_addr[1]))
-            try:
-                client_sock.settimeout(self._config.socket_timeout)
-            except OSError:
-                try:
-                    client_sock.close()
-                except OSError:
-                    pass
-                continue
-
-            with self._lock:
-                if self._stop_event.is_set() or not self._running:
+                if self._stop_event.is_set():
                     try:
                         client_sock.close()
                     except OSError:
                         pass
                     break
-                self._conn_seq += 1
-                conn_id = f"conn-{self._conn_seq}"
-                conn = ClientConnection(
-                    conn_id=conn_id,
-                    sock=client_sock,
-                    addr=addr,
-                    reader=FrameReader(max_bytes=self._config.max_frame_bytes),
-                )
-                thread = threading.Thread(
-                    target=self._client_loop,
-                    args=(conn,),
-                    name=f"cardy-client-{conn_id}",
-                    daemon=True,
-                )
-                conn.thread = thread
-                self._connections[conn_id] = conn
-                thread.start()
+
+                addr = (str(raw_addr[0]), int(raw_addr[1]))
+                try:
+                    client_sock.settimeout(self._config.socket_timeout)
+                except OSError:
+                    try:
+                        client_sock.close()
+                    except OSError:
+                        pass
+                    continue
+
+                with self._lock:
+                    if self._stop_event.is_set() or not self._running:
+                        try:
+                            client_sock.close()
+                        except OSError:
+                            pass
+                        break
+                    self._conn_seq += 1
+                    conn_id = f"conn-{self._conn_seq}"
+                    conn = ClientConnection(
+                        conn_id=conn_id,
+                        sock=client_sock,
+                        addr=addr,
+                        reader=FrameReader(max_bytes=self._config.max_frame_bytes),
+                    )
+                    thread = threading.Thread(
+                        target=self._client_loop,
+                        args=(conn,),
+                        name=f"cardy-client-{conn_id}",
+                        daemon=True,
+                    )
+                    conn.thread = thread
+                    self._connections[conn_id] = conn
+                    try:
+                        thread.start()
+                    except Exception:
+                        self._connections.pop(conn_id, None)
+                        conn.close_socket()
+                        logger.exception("Failed to start client handler thread for %s.", conn_id)
+        finally:
+            if not self._stop_event.is_set():
+                with self._lock:
+                    if self._accept_thread is threading.current_thread():
+                        self._running = False
 
     def _client_loop(self, conn: ClientConnection) -> None:
         try:
@@ -510,17 +559,25 @@ class CardyServer:
                 except TimeoutError:
                     continue
                 except FrameTooLargeError as exc:
+                    if conn.disconnect_reason is None:
+                        conn.disconnect_reason = "frame_too_large"
                     self._send_error_safe(conn, "FRAME_TOO_LARGE", str(exc))
                     break
                 except MalformedFrameError as exc:
                     if "Unexpected EOF" in str(exc):
+                        if conn.disconnect_reason is None:
+                            conn.disconnect_reason = "unexpected_eof"
                         break
                     self._send_error_safe(conn, "INVALID_FRAME", str(exc))
                     continue
-                except OSError:
+                except OSError as exc:
+                    if conn.disconnect_reason is None:
+                        conn.disconnect_reason = f"socket_error:{type(exc).__name__}"
                     break
 
                 if raw_obj is None:
+                    if conn.disconnect_reason is None:
+                        conn.disconnect_reason = "eof"
                     break
 
                 try:
@@ -602,45 +659,46 @@ class CardyServer:
             )
             return
 
+        error_to_send: tuple[str, str] | None = None
         with self._lock:
             if conn.joined:
-                self.send_error(
-                    conn.conn_id,
+                error_to_send = (
                     "ALREADY_JOINED",
                     "Connection has already completed JOIN handshake.",
                 )
-                return
-
-            host_exists = any(c.joined and c.is_host for c in self._connections.values())
-
-            if self._config.host_token is not None:
-                if raw_token is None:
-                    is_host = False
-                elif raw_token == self._config.host_token:
-                    if host_exists:
-                        self.send_error(
-                            conn.conn_id,
-                            "HOST_ALREADY_EXISTS",
-                            "A host player is already connected.",
-                        )
-                        return
-                    is_host = True
-                else:
-                    self.send_error(
-                        conn.conn_id,
-                        "INVALID_HOST_TOKEN",
-                        "Provided host_token is invalid.",
-                    )
-                    return
             else:
-                is_host = not host_exists
+                host_exists = any(c.joined and c.is_host for c in self._connections.values())
 
-            self._player_seq += 1
-            player_id = f"player-{self._player_seq}"
-            conn.player_id = player_id
-            conn.username = username
-            conn.is_host = is_host
-            conn.joined = True
+                if self._config.host_token is not None:
+                    if raw_token is None:
+                        is_host = False
+                    elif raw_token == self._config.host_token:
+                        if host_exists:
+                            error_to_send = (
+                                "HOST_ALREADY_EXISTS",
+                                "A host player is already connected.",
+                            )
+                        else:
+                            is_host = True
+                    else:
+                        error_to_send = (
+                            "INVALID_HOST_TOKEN",
+                            "Provided host_token is invalid.",
+                        )
+                else:
+                    is_host = not host_exists
+
+                if error_to_send is None:
+                    self._player_seq += 1
+                    player_id = f"player-{self._player_seq}"
+                    conn.player_id = player_id
+                    conn.username = username
+                    conn.is_host = is_host
+                    conn.joined = True
+
+        if error_to_send is not None:
+            self.send_error(conn.conn_id, *error_to_send)
+            return
 
         self.send_to_connection(
             conn.conn_id,
@@ -653,7 +711,7 @@ class CardyServer:
         )
 
     def _handle_default_leave(self, conn: ClientConnection, _wire_msg: WireMessage) -> None:
-        self.disconnect_connection(conn.conn_id, notify=True)
+        self.disconnect_connection(conn.conn_id, notify=True, reason="leave")
 
 
 __all__ = [

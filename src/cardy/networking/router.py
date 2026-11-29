@@ -14,9 +14,11 @@ from cardy.contracts.engine import (
 )
 from cardy.contracts.errors import EngineError, InvalidActionError
 from cardy.networking.broadcaster import StateBroadcaster
+from cardy.networking.disconnect import DisconnectCoordinator
 from cardy.networking.errors import ErrorResponder
 from cardy.networking.lobby import LobbyManager
 from cardy.networking.server import CardyServer, ClientConnection, DisconnectHandler
+from cardy.networking.shutdown import GameOverCoordinator, ShutdownMode
 from cardy.protocol.messages import MessageType, WireMessage
 
 StateNotifier = Callable[[GameStateProtocol], None]
@@ -39,6 +41,9 @@ class GameSessionRouter:
         disconnect_handler: DisconnectHandler | None = None,
         broadcaster: StateBroadcaster | None = None,
         error_responder: ErrorResponder | None = None,
+        disconnect_coordinator: DisconnectCoordinator | None = None,
+        game_over_coordinator: GameOverCoordinator | None = None,
+        shutdown_mode: ShutdownMode | str = ShutdownMode.KEEP_OPEN,
         auto_attach: bool = True,
     ) -> None:
         self._server = server
@@ -46,18 +51,67 @@ class GameSessionRouter:
         self._lobby = lobby
         self._lock = threading.RLock()
 
-        self._broadcaster = (
-            broadcaster if broadcaster is not None else StateBroadcaster(server, lobby)
-        )
+        if broadcaster is not None:
+            self._broadcaster = broadcaster
+        elif game_over_coordinator is not None:
+            self._broadcaster = game_over_coordinator.broadcaster
+        elif disconnect_coordinator is not None:
+            self._broadcaster = disconnect_coordinator.broadcaster
+        else:
+            self._broadcaster = StateBroadcaster(server, lobby)
+
         self._error_responder = (
             error_responder if error_responder is not None else ErrorResponder(server)
         )
 
         self._state_notifier = state_notifier
         self._error_notifier = error_notifier
-        self._game_over_notifier = game_over_notifier
-        self._disconnect_handler = disconnect_handler
+        self._game_over_notifier: GameOverNotifier | None = None
+        self._game_over_coordinator: GameOverCoordinator | None = None
+        self._disconnect_coordinator: DisconnectCoordinator | None = None
+        self._owns_disconnect_coordinator = False
+        self._disconnect_handler: DisconnectHandler | None = None
         self._attached = False
+
+        if game_over_coordinator is not None:
+            self._game_over_coordinator = game_over_coordinator
+            game_over_coordinator.attach_to_router(self)
+            if game_over_notifier is not None:
+                self._game_over_notifier = game_over_notifier
+        elif game_over_notifier is not None:
+            self._game_over_notifier = game_over_notifier
+        else:
+            self._game_over_coordinator = GameOverCoordinator(
+                server,
+                lobby,
+                self._broadcaster,
+                mode=shutdown_mode,
+            )
+            self._game_over_coordinator.attach_to_router(self)
+
+        if disconnect_coordinator is not None:
+            self._disconnect_coordinator = disconnect_coordinator
+            if disconnect_handler is None:
+                if (
+                    disconnect_coordinator.game_over_handler is None
+                    and self._game_over_notifier is not None
+                ):
+                    disconnect_coordinator.set_game_over_handler(self._game_over_notifier)
+                self._disconnect_handler = disconnect_coordinator.handle_disconnect
+            else:
+                self._disconnect_handler = disconnect_handler
+        elif disconnect_handler is not None:
+            self._disconnect_handler = disconnect_handler
+        else:
+            self._disconnect_coordinator = DisconnectCoordinator(
+                server,
+                lobby,
+                engine,
+                self._broadcaster,
+                game_over_handler=self._game_over_notifier,
+            )
+            self._owns_disconnect_coordinator = True
+            self._disconnect_handler = self._disconnect_coordinator.handle_disconnect
 
         if auto_attach:
             self.attach()
@@ -70,7 +124,8 @@ class GameSessionRouter:
     @property
     def engine(self) -> GameEngineProtocol:
         """Return the bound ``GameEngineProtocol`` instance."""
-        return self._engine
+        with self._lock:
+            return self._engine
 
     @property
     def lobby(self) -> LobbyManager:
@@ -88,10 +143,34 @@ class GameSessionRouter:
         return self._error_responder
 
     @property
+    def disconnect_coordinator(self) -> DisconnectCoordinator | None:
+        """Return the wired ``DisconnectCoordinator``, if any."""
+        with self._lock:
+            return self._disconnect_coordinator
+
+    @property
+    def game_over_coordinator(self) -> GameOverCoordinator | None:
+        """Return the wired ``GameOverCoordinator``, if any."""
+        with self._lock:
+            return self._game_over_coordinator
+
+    @property
     def is_attached(self) -> bool:
         """Return ``True`` if handlers are currently registered on ``server``."""
         with self._lock:
             return self._attached
+
+    def set_engine(self, engine: GameEngineProtocol) -> None:
+        """Replace the active ``GameEngineProtocol`` (e.g., on session reset)."""
+        if engine is None:
+            raise ValueError("engine must not be None.")
+        with self._lock:
+            self._engine = engine
+            if (
+                self._disconnect_coordinator is not None
+                and self._disconnect_handler == self._disconnect_coordinator.handle_disconnect
+            ):
+                self._disconnect_coordinator.set_engine(engine)
 
     def set_state_notifier(self, notifier: StateNotifier | None) -> None:
         """Set or clear the callback invoked when game state updates."""
@@ -107,11 +186,21 @@ class GameSessionRouter:
         """Set or clear the callback invoked when a game reaches ``GAME_OVER``."""
         with self._lock:
             self._game_over_notifier = notifier
+            if (
+                self._owns_disconnect_coordinator
+                and self._disconnect_coordinator is not None
+            ):
+                self._disconnect_coordinator.set_game_over_handler(notifier)
 
     def set_disconnect_handler(self, handler: DisconnectHandler | None) -> None:
         """Set or clear the post-lobby disconnect hook (for M3 engine removal)."""
         with self._lock:
             self._disconnect_handler = handler
+            if (
+                self._disconnect_coordinator is not None
+                and handler != self._disconnect_coordinator.handle_disconnect
+            ):
+                self._owns_disconnect_coordinator = False
 
     def attach(self) -> None:
         """Register protocol message and disconnect handlers on ``CardyServer``."""
@@ -206,6 +295,7 @@ class GameSessionRouter:
         # Never trust any client-supplied player_id; bind to authenticated connection identity.
         action = PlayCardAction(player_id=conn.player_id, card_id=raw_card_id)
 
+        game_over_result: EngineResult | None = None
         try:
             with self._lock:
                 if self._lobby.phase != GamePhase.PLAYING:
@@ -214,13 +304,17 @@ class GameSessionRouter:
                     )
 
                 result = self._engine.handle_action(action)
-                if result.game_over:
+                if result.game_over or result.state.phase == GamePhase.FINISHED:
                     self._lobby.set_phase(GamePhase.FINISHED)
-                    self._notify_game_over(result)
+                    game_over_result = result
                 else:
                     self._notify_state(result.state)
         except EngineError as exc:
             self._notify_error(conn, exc.code, str(exc))
+            return
+
+        if game_over_result is not None:
+            self._notify_game_over(game_over_result)
 
     def _handle_leave(self, conn: ClientConnection, _wire_msg: WireMessage) -> None:
         # Delegate through server.disconnect_connection so socket cleanup and
@@ -229,6 +323,11 @@ class GameSessionRouter:
 
     def handle_disconnect(self, conn: ClientConnection) -> None:
         """Coordinate lobby or active-game cleanup when a client disconnects."""
+        game_over_result: EngineResult | None = None
+        game_over_handler: GameOverNotifier | None = None
+        bound_coordinator: DisconnectCoordinator | None = None
+        custom_handler: DisconnectHandler | None = None
+
         with self._lock:
             if self._lobby.phase == GamePhase.LOBBY:
                 removed = self._lobby.remove_by_conn(conn.conn_id)
@@ -253,9 +352,25 @@ class GameSessionRouter:
                 return
 
             disconnect_handler = self._disconnect_handler
+            if disconnect_handler is None:
+                return
 
-        if disconnect_handler is not None:
-            disconnect_handler(conn)
+            if (
+                isinstance(getattr(disconnect_handler, "__self__", None), DisconnectCoordinator)
+                and getattr(disconnect_handler, "__func__", None)
+                is DisconnectCoordinator.handle_disconnect
+            ):
+                bound_coordinator = disconnect_handler.__self__  # type: ignore[assignment]
+                game_over_result, game_over_handler = bound_coordinator._process_disconnect(
+                    conn
+                )
+            else:
+                custom_handler = disconnect_handler
+
+        if bound_coordinator is not None:
+            bound_coordinator._dispatch_game_over(game_over_result, game_over_handler)
+        elif custom_handler is not None:
+            custom_handler(conn)
 
     def _notify_state(self, state: GameStateProtocol) -> None:
         notifier = self._state_notifier
@@ -266,7 +381,8 @@ class GameSessionRouter:
         self._broadcaster.broadcast_state(state)
 
     def _notify_game_over(self, result: EngineResult) -> None:
-        notifier = self._game_over_notifier
+        with self._lock:
+            notifier = self._game_over_notifier
         if notifier is not None:
             notifier(result)
             return
