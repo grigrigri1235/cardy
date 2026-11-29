@@ -160,9 +160,6 @@ def _start_host_session(
         bound_port = server.port
         connect_host = _resolve_connect_host(clean_bind_host)
 
-        if on_server_started is not None:
-            on_server_started(clean_bind_host, bound_port, connect_host, bound_port)
-
         client.connect(
             host=connect_host,
             port=bound_port,
@@ -170,6 +167,9 @@ def _start_host_session(
             host_token=resolved_host_token,
             timeout=connect_timeout,
         )
+
+        if on_server_started is not None:
+            on_server_started(clean_bind_host, bound_port, connect_host, bound_port)
     except BaseException:
         client.close()
         server.stop()

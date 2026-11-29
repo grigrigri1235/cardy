@@ -752,3 +752,46 @@ def test_disconnect_induced_game_over_in_reset_mode_allows_new_round() -> None:
             _wait_for_eof(c4)
 
     assert _wait_until(lambda: len(_active_cardy_threads()) == 0)
+
+
+def test_wait_for_shutdown_immediately_after_clients_receive_game_over_across_repetitions() -> None:
+    """Regression test: wait_for_shutdown must wait even if called right on GAME_OVER receipt."""
+    for idx in range(12):
+        hands = {
+            "player-1": ["win-card"],
+            "player-2": ["b1"],
+        }
+        _cfg, server, _engine, lobby, _router, _broadcaster, _disc, coord = _make_session(
+            hands=hands,
+            mode=ShutdownMode.CLOSE,
+            drain_delay=0.05,
+        )
+
+        server.start()
+        try:
+            with CardyClient() as c1, CardyClient() as c2:
+                c1.connect(server.host, server.port, f"Alice{idx}")
+                c2.connect(server.host, server.port, f"Bob{idx}")
+                _recv_until_type(c1, MessageType.LOBBY_UPDATE)
+                _recv_until_type(c2, MessageType.LOBBY_UPDATE)
+
+                c1.send_start_game()
+                _recv_until_type(c1, MessageType.STATE_UPDATE)
+                _recv_until_type(c2, MessageType.STATE_UPDATE)
+
+                c1.send_play_card("win-card")
+                go1 = _recv_until_type(c1, MessageType.GAME_OVER)
+                go2 = _recv_until_type(c2, MessageType.GAME_OVER)
+                assert go1.payload["winner_id"] == "player-1"
+                assert go2.payload["winner_id"] == "player-1"
+
+                # Call wait_for_shutdown IMMEDIATELY without waiting for EOF or sleeping
+                assert coord.wait_for_shutdown(timeout=5.0) is True
+                assert server.is_running is False
+                assert lobby.phase is GamePhase.FINISHED
+                assert coord.handled is True
+
+            assert _wait_until(lambda: len(_active_cardy_threads()) == 0)
+        finally:
+            if server.is_running:
+                server.stop()
