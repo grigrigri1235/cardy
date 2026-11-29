@@ -1,0 +1,45 @@
+# Agent tooling
+.agents
+
+# Secrets & credentials
+secrets.txt
+.env
+.env.*
+*.key
+*.pem
+*.keystore
+*.jks
+*firebase-adminsdk*.json
+
+# OS & IDEs
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Android / Kotlin / Gradle
+.gradle/
+local.properties
+*.class
+*.apk
+*.aab
+
+# Firebase
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
