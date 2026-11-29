@@ -550,3 +550,85 @@ def test_host_flow_stops_server_if_on_server_started_raises(tmp_path: Path) -> N
     assert any("Server listening on" in line for line in outputs)
     assert any("Exiting Cardy." in line for line in outputs)
     assert _active_cardy_threads() == []
+
+
+def test_start_host_session_connects_host_before_on_server_started_preventing_lockout(
+    tmp_path: Path,
+) -> None:
+    """Regression test: host always claims player-1 before on_server_started runs."""
+    from cardy.ui.start_screen import _start_host_session
+
+    cfg_path = _write_config_file(
+        tmp_path / "max2.json",
+        min_players=2,
+        max_players=2,
+        game_name="Max2LockoutTest",
+    )
+    config = GameConfig.from_json_file(cfg_path)
+
+    for attempt in range(3):
+        joined_results: list[StartScreenResult] = []
+        join_errors: list[ClientError] = []
+        unexpected_errors: list[BaseException] = []
+        result_lock = threading.Lock()
+        barrier = threading.Barrier(2)
+
+        def _spawn_eager_joiners(
+            _b_host: str, _b_port: int, c_host: str, c_port: int
+        ) -> None:
+            def _eager_join(idx: int) -> None:
+                try:
+                    barrier.wait(timeout=3.0)
+                    res = join_game(
+                        c_host,
+                        c_port,
+                        f"Eager{idx}",
+                        connect_timeout=3.0,
+                    )
+                    with result_lock:
+                        joined_results.append(res)
+                except ClientError as exc:
+                    with result_lock:
+                        join_errors.append(exc)
+                except BaseException as exc:  # pragma: no cover - diagnostic capture
+                    with result_lock:
+                        unexpected_errors.append(exc)
+
+            threads = [
+                threading.Thread(target=_eager_join, args=(i,))
+                for i in range(2)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+
+        host_res: StartScreenResult | None = None
+        try:
+            host_res = _start_host_session(
+                config=config,
+                username=f"Host{attempt}",
+                engine_factory=lambda cfg: FakeGameEngine(config=cfg),
+                shutdown_mode=ShutdownMode.KEEP_OPEN,
+                socket_timeout=0.05,
+                on_server_started=_spawn_eager_joiners,
+            )
+            assert unexpected_errors == []
+            assert host_res.client.is_connected is True
+            assert host_res.client.is_host is True
+            assert host_res.client.player_id == "player-1"
+            assert host_res.lobby is not None
+            assert host_res.lobby.player_count == 2
+
+            assert len(joined_results) == 1
+            assert joined_results[0].client.player_id == "player-2"
+            assert joined_results[0].client.is_host is False
+            assert len(join_errors) == 1
+            assert join_errors[0].code == "LOBBY_FULL"
+        finally:
+            for jr in joined_results:
+                jr.client.close()
+            if host_res is not None:
+                host_res.client.close()
+                if host_res.server is not None and host_res.server.is_running:
+                    host_res.server.stop()
