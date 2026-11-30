@@ -17,6 +17,18 @@ _REQUIRED_INT_FIELDS = (
     "max_players",
 )
 
+_END_CONDITIONS = ("empty_hand",)
+
+_KNOWN_FIELDS = frozenset(
+    (
+        *_REQUIRED_INT_FIELDS,
+        "game_name",
+        "end_condition",
+        "max_turns",
+        "shuffle_seed",
+    )
+)
+
 
 def _validate_positive_int(value: Any, field_name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
@@ -30,15 +42,35 @@ def _validate_positive_int(value: Any, field_name: str) -> int:
     return value
 
 
+def _validate_optional_int(value: Any, field_name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidConfigError(
+            f"Config field '{field_name}' must be an integer or null, got {type(value).__name__}."
+        )
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class GameConfig:
-    """Validated configuration contract passed when hosting a game."""
+    """Validated configuration contract passed when hosting a game.
+
+    ``end_condition`` names the rule that ends a game; only ``"empty_hand"``
+    exists today. ``max_turns`` optionally caps the number of turns (``None``
+    means no cap). ``shuffle_seed`` makes shuffling reproducible (``None``
+    means a random shuffle); it is host-side only and must never be sent to
+    clients.
+    """
 
     deck_size: int
     initial_hand_size: int
     min_players: int
     max_players: int
     game_name: str = "cardy"
+    end_condition: str = "empty_hand"
+    max_turns: int | None = None
+    shuffle_seed: int | None = None
 
     def __post_init__(self) -> None:
         _validate_positive_int(self.deck_size, "deck_size")
@@ -67,6 +99,29 @@ class GameConfig:
                 f"({self.initial_hand_size * self.min_players}) exceeds deck_size ({self.deck_size})."
             )
 
+        if self.initial_hand_size * self.max_players > self.deck_size:
+            raise InvalidConfigError(
+                "Config constraint failed: initial_hand_size * max_players "
+                f"({self.initial_hand_size * self.max_players}) exceeds deck_size ({self.deck_size})."
+            )
+
+        if (
+            not isinstance(self.end_condition, str)
+            or self.end_condition not in _END_CONDITIONS
+        ):
+            raise InvalidConfigError(
+                "Config field 'end_condition' must be one of "
+                f"{', '.join(_END_CONDITIONS)}, got {self.end_condition!r}."
+            )
+
+        _validate_optional_int(self.max_turns, "max_turns")
+        if self.max_turns is not None and self.max_turns < 1:
+            raise InvalidConfigError(
+                f"Config field 'max_turns' must be at least 1 or null, got {self.max_turns}."
+            )
+
+        _validate_optional_int(self.shuffle_seed, "shuffle_seed")
+
     @classmethod
     def from_dict(cls, data: Any) -> GameConfig:
         """Build and validate a GameConfig from a mapping."""
@@ -81,6 +136,12 @@ class GameConfig:
                 f"Missing required config field(s): {', '.join(missing)}."
             )
 
+        unknown = sorted(str(key) for key in data if key not in _KNOWN_FIELDS)
+        if unknown:
+            raise InvalidConfigError(
+                f"Unknown config field(s): {', '.join(unknown)}."
+            )
+
         game_name = data.get("game_name", "cardy")
         return cls(
             deck_size=data["deck_size"],
@@ -88,6 +149,9 @@ class GameConfig:
             min_players=data["min_players"],
             max_players=data["max_players"],
             game_name=game_name,
+            end_condition=data.get("end_condition", "empty_hand"),
+            max_turns=data.get("max_turns"),
+            shuffle_seed=data.get("shuffle_seed"),
         )
 
     @classmethod
@@ -122,6 +186,9 @@ class GameConfig:
             "min_players": self.min_players,
             "max_players": self.max_players,
             "game_name": self.game_name,
+            "end_condition": self.end_condition,
+            "max_turns": self.max_turns,
+            "shuffle_seed": self.shuffle_seed,
         }
 
 
