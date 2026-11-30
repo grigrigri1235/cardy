@@ -1,14 +1,14 @@
 """Unit tests for EngineAdapter / make_engine (cardy.engine.adapter).
 
 The real ``setup`` and ``rules`` functions are Day-1 stubs, so every test here
-replaces them with the small test-local fakes below. The fakes are patched
-onto the real modules; the adapter must look the functions up at call time.
+replaces them with the test-only ``FakeEngineFunctions`` double. The fakes are
+patched onto the real modules; the adapter must look the functions up at call
+time.
 """
 
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -30,7 +30,8 @@ from cardy.contracts.errors import (
 )
 from cardy.engine import rules, setup
 from cardy.engine.adapter import EngineAdapter, make_engine
-from cardy.engine.model import Card, Deck, GameState, Hand, Player, Table
+from cardy.engine.model import Card, GameState
+from tests.doubles.fake_engine_functions import FakeEngineFunctions
 
 ROUND_ONE = [("player-5", "Alice"), ("player-9", "Bob"), ("player-12", "Cara")]
 ROUND_TWO = [("player-13", "Dan"), ("player-14", "Eve")]
@@ -47,110 +48,11 @@ def _config(**overrides: Any) -> GameConfig:
     return GameConfig(**values)
 
 
-# --- test-local fake setup / rules -----------------------------------------
-
-
-class FakeEngineFunctions:
-    """Minimal working stand-ins for cardy.engine.setup and cardy.engine.rules."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[Any, ...]] = []
-        self.rngs: list[random.Random | None] = []
-
-    def create_game(self, config: GameConfig) -> GameState:
-        self.calls.append(("create_game", config))
-        deck = Deck(tuple(Card(f"card-{i:03d}") for i in range(1, config.deck_size + 1)))
-        return GameState(config=config, phase=GamePhase.LOBBY, deck=deck)
-
-    def start_game(
-        self,
-        state: GameState,
-        players: Sequence[tuple[str, str]],
-        rng: random.Random | None = None,
-    ) -> GameState:
-        self.calls.append(("start_game", state, tuple(players)))
-        self.rngs.append(rng)
-        if state.phase is not GamePhase.LOBBY:
-            raise InvalidActionError("start_game needs a LOBBY state.")
-        if not state.config.min_players <= len(players) <= state.config.max_players:
-            raise InvalidActionError("Bad player count.")
-        cards = list(state.deck.cards)
-        (rng or random.Random()).shuffle(cards)
-        size = state.config.initial_hand_size
-        seated = tuple(
-            Player(pid, name, Hand(tuple(cards[i * size : (i + 1) * size])))
-            for i, (pid, name) in enumerate(players)
-        )
-        return replace(
-            state,
-            phase=GamePhase.PLAYING,
-            players=seated,
-            deck=Deck(tuple(cards[len(players) * size :])),
-            active_player_id=seated[0].player_id,
-        )
-
-    def play_card(self, state: GameState, player_id: str, card_id: str) -> GameState:
-        self.calls.append(("play_card", state, player_id, card_id))
-        if state.phase is not GamePhase.PLAYING:
-            raise InvalidActionError("Not playing.")
-        ids = [p.player_id for p in state.players]
-        if player_id not in ids:
-            raise PlayerNotFoundError(player_id)
-        if player_id != state.active_player_id:
-            raise OutOfTurnError(player_id)
-        idx = ids.index(player_id)
-        player = state.players[idx]
-        if card_id not in [c.card_id for c in player.hand.cards]:
-            raise InvalidCardError(card_id)
-        hand = Hand(tuple(c for c in player.hand.cards if c.card_id != card_id))
-        players = state.players[:idx] + (replace(player, hand=hand),) + state.players[idx + 1 :]
-        moved = replace(
-            state,
-            players=players,
-            table=Table(state.table.cards + (Card(card_id),)),
-            turn_number=state.turn_number + 1,
-        )
-        if len(hand) == 0:
-            return replace(
-                moved,
-                phase=GamePhase.FINISHED,
-                winner_id=player_id,
-                end_reason="empty_hand",
-                active_player_id=None,
-            )
-        return replace(moved, active_player_id=ids[(idx + 1) % len(ids)])
-
-    def remove_player(self, state: GameState, player_id: str) -> GameState:
-        self.calls.append(("remove_player", state, player_id))
-        ids = [p.player_id for p in state.players]
-        if player_id not in ids:
-            raise PlayerNotFoundError(player_id)
-        idx = ids.index(player_id)
-        players = state.players[:idx] + state.players[idx + 1 :]
-        removed = replace(state, players=players)
-        if state.phase is not GamePhase.PLAYING:
-            return removed
-        if len(players) < 2:
-            return replace(
-                removed,
-                phase=GamePhase.FINISHED,
-                winner_id=players[0].player_id if players else None,
-                end_reason="insufficient_players",
-                active_player_id=None,
-            )
-        if state.active_player_id == player_id:
-            return replace(removed, active_player_id=players[idx % len(players)].player_id)
-        return removed
-
-
 @pytest.fixture
 def fakes(monkeypatch: pytest.MonkeyPatch) -> FakeEngineFunctions:
     """Replace the stub functions on the real setup/rules modules."""
     fake = FakeEngineFunctions()
-    monkeypatch.setattr(setup, "create_game", fake.create_game)
-    monkeypatch.setattr(setup, "start_game", fake.start_game)
-    monkeypatch.setattr(rules, "play_card", fake.play_card)
-    monkeypatch.setattr(rules, "remove_player", fake.remove_player)
+    fake.install(monkeypatch)
     return fake
 
 
