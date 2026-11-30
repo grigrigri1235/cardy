@@ -1,0 +1,12 @@
+"""Core Engine for cardy: pure functions on immutable game state.
+
+Modules:
+
+- ``model``   - frozen data types (``Card``, ``Hand``, ``Player``, ``Table``,
+  ``Deck``, ``GameState``).
+- ``setup``   - ``create_game`` and ``start_game`` (build the deck, shuffle, deal).
+- ``rules``   - ``play_card``, ``next_turn``, ``check_end``, ``remove_player``.
+
+Every engine function takes a ``GameState`` and returns a new one. Nothing is
+ever mutated, so a call that raises leaves the previous state fully intact.
+"""
