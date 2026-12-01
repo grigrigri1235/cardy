@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import random
 
 import pytest
@@ -10,8 +11,9 @@ from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import GamePhase
 from cardy.contracts.errors import InvalidActionError
 from cardy.engine.adapter import make_engine
-from cardy.engine.model import Table, make_state
+from cardy.engine.model import Card, Deck, Table, make_state
 from cardy.engine.setup import create_game, start_game
+from cardy.networking.serializer import serialize_state_for_player
 
 
 def _cfg(**overrides: object) -> GameConfig:
@@ -118,3 +120,66 @@ def test_engine_adapter_starts_game_with_real_setup() -> None:
     assert state.active_player_id == "player-3"
     assert len(state.players[0].hand) == 2
     assert len(state.deck) == 8
+
+
+def test_start_game_deals_exact_contiguous_shuffled_slices() -> None:
+    cfg = _cfg(deck_size=12, initial_hand_size=3)
+    lobby = create_game(cfg)
+    players = [("player-10", "Alice"), ("player-20", "Bob"), ("player-30", "Cara")]
+
+    expected_cards = list(lobby.deck.cards)
+    random.Random(12345).shuffle(expected_cards)
+
+    playing = start_game(lobby, players, random.Random(12345))
+    assert playing.players[0].hand.cards == tuple(expected_cards[0:3])
+    assert playing.players[1].hand.cards == tuple(expected_cards[3:6])
+    assert playing.players[2].hand.cards == tuple(expected_cards[6:9])
+    assert playing.deck.cards == tuple(expected_cards[9:])
+
+
+def test_start_game_fails_fast_without_advancing_rng() -> None:
+    lobby = create_game(_cfg(deck_size=12, initial_hand_size=2, min_players=2, max_players=3))
+    short_deck_lobby = make_state(
+        config=_cfg(deck_size=12, initial_hand_size=2, min_players=2, max_players=3),
+        phase=GamePhase.LOBBY,
+        deck=[Card("card-001"), Card("card-002"), Card("card-003")],
+    )
+    valid_players = [("player-1", "A"), ("player-2", "B")]
+
+    error_cases = [
+        (make_state(phase=GamePhase.PLAYING), valid_players),
+        (make_state(phase=GamePhase.FINISHED), valid_players),
+        (lobby, []),
+        (lobby, [("player-1", "Solo")]),
+        (lobby, [("p1", "A"), ("p2", "B"), ("p3", "C"), ("p4", "D")]),
+        (lobby, [("player-1", "Alice"), ("player-1", "Bob")]),
+        (short_deck_lobby, valid_players),
+    ]
+    for bad_state, bad_players in error_cases:
+        rng = random.Random(99)
+        before = rng.getstate()
+        with pytest.raises(InvalidActionError):
+            start_game(bad_state, bad_players, rng)
+        assert rng.getstate() == before
+
+
+def test_engine_adapter_multi_round_seeded_deal_and_serializer_safety() -> None:
+    cfg = _cfg(deck_size=10, initial_hand_size=2, shuffle_seed=2024)
+    engine = make_engine(cfg)
+
+    round_one = engine.start_game([("player-1", "Hana"), ("player-2", "Omar")])
+    round_two = engine.start_game([("player-3", "Dana"), ("player-4", "Eli")])
+
+    assert round_one.players[0].hand == round_two.players[0].hand
+    assert round_one.players[1].hand == round_two.players[1].hand
+    assert round_two.active_player_id == "player-3"
+
+    payload = serialize_state_for_player(round_two, "player-3")
+    encoded = json.dumps(payload)
+    assert payload["phase"] == "PLAYING"
+    assert len(payload["you"]["hand"]) == 2
+    assert "2024" not in encoded
+    assert "deck" not in encoded
+    for hidden_card in round_two.deck.cards + round_two.players[1].hand.cards:
+        assert hidden_card.card_id not in encoded
+

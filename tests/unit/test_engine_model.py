@@ -189,3 +189,49 @@ def test_make_state_and_with_hand_helpers() -> None:
     lobby = make_state(phase=GamePhase.LOBBY)
     assert lobby.players == ()
     assert lobby.active_player_id is None
+
+
+def test_tuple_guards_reject_bare_strings_and_accept_generators(sample_config: GameConfig) -> None:
+    for cls in (Hand, Table, Deck):
+        with pytest.raises(TypeError):
+            cls("card-001")  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            cls(b"card-001")  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        GameState(config=sample_config, phase=GamePhase.LOBBY, players="player-1")  # type: ignore[arg-type]
+
+    gen_hand = Hand(Card(f"card-{i:03d}") for i in range(1, 4))  # type: ignore[arg-type]
+    assert gen_hand.cards == (Card("card-001"), Card("card-002"), Card("card-003"))
+
+
+def test_make_state_and_with_hand_overloads_and_errors() -> None:
+    default_playing = make_state()
+    assert [p.player_id for p in default_playing.players] == ["player-1", "player-2"]
+    assert default_playing.active_player_id == "player-1"
+
+    forced_no_active = make_state(active_player_id=None)
+    assert forced_no_active.active_player_id is None
+
+    from_2tuples_and_objs = make_state(
+        players=[("p-10", "Dana"), Player("p-20", "Eli", Hand((Card("card-099"),)))],
+        deck=Deck((Card("card-050"),)),
+        table=Table((Card("card-051"),)),
+    )
+    assert from_2tuples_and_objs.players[0].hand == Hand(())
+    assert from_2tuples_and_objs.players[1].hand == Hand((Card("card-099"),))
+    assert from_2tuples_and_objs.deck == Deck((Card("card-050"),))
+    assert from_2tuples_and_objs.table == Table((Card("card-051"),))
+
+    p0 = from_2tuples_and_objs.players[0]
+    assert with_hand(p0, Hand((Card("card-077"),))).hand == Hand((Card("card-077"),))
+    s2 = with_hand(from_2tuples_and_objs, "p-10", Hand((Card("card-088"),)))
+    assert s2.players[0].hand == Hand((Card("card-088"),))
+
+    with pytest.raises(TypeError):
+        with_hand(p0, "p-10", ["card-001"])  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        with_hand(from_2tuples_and_objs, "p-10")  # missing cards for GameState target
+    with pytest.raises(TypeError):
+        with_hand(p0, "card-001")  # bare str instead of iterable of cards
+
