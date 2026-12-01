@@ -19,7 +19,8 @@ must never be sent to clients.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -28,19 +29,20 @@ from cardy.contracts.engine import GamePhase
 from cardy.contracts.errors import PlayerNotFoundError
 
 _UNSET: Any = object()
+_NON_SEQUENCE_CONTAINERS = (str, bytes, bytearray, memoryview, Mapping, AbstractSet)
 
 
 def _coerce_to_tuple(obj: object, field_name: str) -> None:
     """Store ``obj.<field_name>`` as a tuple (the list -> tuple guard).
 
-    Lists and other iterables are converted, so a frozen model object never
-    holds a mutable container and stays hashable. A bare ``str``/``bytes`` is
-    rejected, because iterating it would silently split it into characters.
+    Lists and other ordered iterables are converted, so a frozen model object
+    never holds a mutable container and stays hashable. String/byte buffers,
+    mappings, and unordered sets are rejected.
     """
     value = getattr(obj, field_name)
     if isinstance(value, tuple):
         return
-    if isinstance(value, (str, bytes)):
+    if isinstance(value, _NON_SEQUENCE_CONTAINERS):
         raise TypeError(
             f"{type(obj).__name__}.{field_name} must be a tuple, not {type(value).__name__}."
         )
@@ -146,13 +148,43 @@ class GameState:
 def _to_cards(items: Hand | Deck | Table | Iterable[Card | str]) -> tuple[Card, ...]:
     if isinstance(items, (Hand, Deck, Table)):
         return items.cards
-    if isinstance(items, (str, bytes)):
-        raise TypeError("Expected an iterable of Card or card_id strings, not a bare str.")
-    return tuple(c if isinstance(c, Card) else Card(c) for c in items)
+    if isinstance(items, _NON_SEQUENCE_CONTAINERS):
+        raise TypeError("Expected an iterable of Card or card_id strings, not a bare str/mapping/set.")
+    converted: list[Card] = []
+    for item in items:
+        if isinstance(item, Card):
+            converted.append(item)
+        elif isinstance(item, str):
+            converted.append(Card(item))
+        else:
+            raise TypeError(f"Expected Card or str card_id, got {type(item).__name__}.")
+    return tuple(converted)
 
 
 def _to_hand(items: Hand | Iterable[Card | str]) -> Hand:
     return items if isinstance(items, Hand) else Hand(_to_cards(items))
+
+
+def _to_player(
+    entry: Player | tuple[str, str] | tuple[str, str, Hand | Iterable[Card | str]],
+) -> Player:
+    if isinstance(entry, Player):
+        return entry
+    if isinstance(entry, _NON_SEQUENCE_CONTAINERS) or not isinstance(entry, Sequence):
+        raise TypeError(
+            "Each player in make_state must be a Player or a (player_id, username[, cards]) tuple."
+        )
+    if len(entry) == 2:
+        pid, username = entry
+        if not isinstance(pid, str) or not isinstance(username, str):
+            raise TypeError("player_id and username in make_state must be strings.")
+        return Player(pid, username, Hand())
+    if len(entry) == 3:
+        pid, username, hand_items = entry
+        if not isinstance(pid, str) or not isinstance(username, str):
+            raise TypeError("player_id and username in make_state must be strings.")
+        return Player(pid, username, _to_hand(hand_items))
+    raise ValueError(f"Player tuple in make_state must have length 2 or 3, got {len(entry)}.")
 
 
 def with_hand(
@@ -242,12 +274,9 @@ def make_state(
             )
         )
     else:
-        seated = tuple(
-            p
-            if isinstance(p, Player)
-            else Player(p[0], p[1], _to_hand(p[2]) if len(p) == 3 else Hand())
-            for p in players
-        )
+        if isinstance(players, _NON_SEQUENCE_CONTAINERS):
+            raise TypeError("players in make_state must be a sequence of player specifications.")
+        seated = tuple(_to_player(p) for p in players)
     if active_player_id is _UNSET:
         active_player_id = seated[0].player_id if phase is GamePhase.PLAYING and seated else None
     return GameState(
