@@ -16,7 +16,16 @@ reports it for a removal that does not end the game.)
 
 from __future__ import annotations
 
-from cardy.engine.model import GameState
+from dataclasses import replace
+
+from cardy.contracts.engine import GamePhase
+from cardy.contracts.errors import (
+    InvalidActionError,
+    InvalidCardError,
+    OutOfTurnError,
+    PlayerNotFoundError,
+)
+from cardy.engine.model import GameState, Hand, Table
 
 
 def play_card(state: GameState, player_id: str, card_id: str) -> GameState:
@@ -41,7 +50,55 @@ def play_card(state: GameState, player_id: str, card_id: str) -> GameState:
     ``end_reason = "empty_hand"`` and ``active_player_id = None``. The winner
     stays in ``players`` (networking looks up the winner's name there).
     """
-    raise NotImplementedError("play_card is not implemented yet (Itamar, #15).")
+    if state.phase is not GamePhase.PLAYING:
+        raise InvalidActionError(
+            f"Cannot play card while game is in phase {state.phase.value}."
+        )
+
+    player_idx: int | None = None
+    for idx, candidate in enumerate(state.players):
+        if candidate.player_id == player_id:
+            player_idx = idx
+            break
+    if player_idx is None:
+        raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
+
+    if player_id != state.active_player_id:
+        raise OutOfTurnError(
+            f"It is '{state.active_player_id}'s turn, not '{player_id}'s."
+        )
+
+    player = state.players[player_idx]
+    card_idx: int | None = None
+    for idx, card in enumerate(player.hand.cards):
+        if card.card_id == card_id:
+            card_idx = idx
+            break
+    if card_idx is None:
+        raise InvalidCardError(
+            f"Card '{card_id}' is not in player '{player_id}'s hand."
+        )
+
+    played_card = player.hand.cards[card_idx]
+    new_hand = Hand(
+        player.hand.cards[:card_idx] + player.hand.cards[card_idx + 1 :]
+    )
+    new_players = (
+        state.players[:player_idx]
+        + (replace(player, hand=new_hand),)
+        + state.players[player_idx + 1 :]
+    )
+    new_table = Table(state.table.cards + (played_card,))
+    moved = replace(
+        state,
+        players=new_players,
+        table=new_table,
+        turn_number=state.turn_number + 1,
+    )
+    checked = check_end(moved)
+    if checked.phase is GamePhase.PLAYING:
+        return next_turn(checked)
+    return checked
 
 
 def next_turn(state: GameState) -> GameState:
@@ -53,7 +110,29 @@ def next_turn(state: GameState) -> GameState:
 
     Raises ``InvalidActionError`` when ``state.phase`` is not ``PLAYING``.
     """
-    raise NotImplementedError("next_turn is not implemented yet (Itamar, #11).")
+    if state.phase is not GamePhase.PLAYING:
+        raise InvalidActionError(
+            f"Cannot advance turn while game is in phase {state.phase.value}."
+        )
+    if not state.players:
+        raise InvalidActionError("Cannot advance turn with no players in the game.")
+    if state.active_player_id is None:
+        raise InvalidActionError(
+            "Cannot advance turn when active_player_id is None."
+        )
+
+    active_idx: int | None = None
+    for idx, player in enumerate(state.players):
+        if player.player_id == state.active_player_id:
+            active_idx = idx
+            break
+    if active_idx is None:
+        raise InvalidActionError(
+            f"Active player '{state.active_player_id}' is not in players."
+        )
+
+    next_idx = (active_idx + 1) % len(state.players)
+    return replace(state, active_player_id=state.players[next_idx].player_id)
 
 
 def check_end(state: GameState) -> GameState:
@@ -80,7 +159,49 @@ def check_end(state: GameState) -> GameState:
 
     ``config.end_condition`` is always ``"empty_hand"`` today, which is rule 2.
     """
-    raise NotImplementedError("check_end is not implemented yet (Itamar, #15).")
+    if state.phase is not GamePhase.PLAYING:
+        return state
+
+    if len(state.players) < 2:
+        winner_id = state.players[0].player_id if state.players else None
+        return replace(
+            state,
+            phase=GamePhase.FINISHED,
+            winner_id=winner_id,
+            end_reason="insufficient_players",
+            active_player_id=None,
+        )
+
+    for player in state.players:
+        if len(player.hand) == 0:
+            return replace(
+                state,
+                phase=GamePhase.FINISHED,
+                winner_id=player.player_id,
+                end_reason="empty_hand",
+                active_player_id=None,
+            )
+
+    if (
+        state.config.max_turns is not None
+        and state.turn_number >= state.config.max_turns
+    ):
+        min_cards = min(len(player.hand) for player in state.players)
+        leaders = tuple(
+            player.player_id
+            for player in state.players
+            if len(player.hand) == min_cards
+        )
+        winner_id = leaders[0] if len(leaders) == 1 else None
+        return replace(
+            state,
+            phase=GamePhase.FINISHED,
+            winner_id=winner_id,
+            end_reason="max_turns",
+            active_player_id=None,
+        )
+
+    return state
 
 
 def remove_player(state: GameState, player_id: str) -> GameState:
@@ -105,7 +226,29 @@ def remove_player(state: GameState, player_id: str) -> GameState:
 
     In any other phase only the player is removed; nothing else changes.
     """
-    raise NotImplementedError("remove_player is not implemented yet (Itamar, #11).")
+    player_idx: int | None = None
+    for idx, player in enumerate(state.players):
+        if player.player_id == player_id:
+            player_idx = idx
+            break
+    if player_idx is None:
+        raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
+
+    new_players = state.players[:player_idx] + state.players[player_idx + 1 :]
+    if state.phase is not GamePhase.PLAYING:
+        return replace(state, players=new_players)
+
+    if state.active_player_id == player_id:
+        new_active = (
+            new_players[player_idx % len(new_players)].player_id
+            if new_players
+            else None
+        )
+    else:
+        new_active = state.active_player_id
+
+    updated = replace(state, players=new_players, active_player_id=new_active)
+    return check_end(updated)
 
 
 __all__ = ["check_end", "next_turn", "play_card", "remove_player"]
