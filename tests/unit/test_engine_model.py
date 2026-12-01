@@ -193,13 +193,13 @@ def test_make_state_and_with_hand_helpers() -> None:
 
 def test_tuple_guards_reject_bare_strings_and_accept_generators(sample_config: GameConfig) -> None:
     for cls in (Hand, Table, Deck):
-        with pytest.raises(TypeError):
-            cls("card-001")  # type: ignore[arg-type]
-        with pytest.raises(TypeError):
-            cls(b"card-001")  # type: ignore[arg-type]
+        for bad_container in ("card-001", b"card-001", bytearray(b"abc"), {"card-001": 1}, {"card-001"}):
+            with pytest.raises(TypeError):
+                cls(bad_container)  # type: ignore[arg-type]
 
-    with pytest.raises(TypeError):
-        GameState(config=sample_config, phase=GamePhase.LOBBY, players="player-1")  # type: ignore[arg-type]
+    for bad_players in ("player-1", bytearray(b"p1"), {"p1": "Alice"}, {"p1"}):
+        with pytest.raises(TypeError):
+            GameState(config=sample_config, phase=GamePhase.LOBBY, players=bad_players)  # type: ignore[arg-type]
 
     gen_hand = Hand(Card(f"card-{i:03d}") for i in range(1, 4))  # type: ignore[arg-type]
     assert gen_hand.cards == (Card("card-001"), Card("card-002"), Card("card-003"))
@@ -232,6 +232,15 @@ def test_make_state_and_with_hand_overloads_and_errors() -> None:
         with_hand(p0, "p-10", ["card-001"])  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         with_hand(from_2tuples_and_objs, "p-10")  # missing cards for GameState target
-    with pytest.raises(TypeError):
-        with_hand(p0, "card-001")  # bare str instead of iterable of cards
+    for bad_cards in ("card-001", b"card-001", {"card-001": 1}, [123]):
+        with pytest.raises(TypeError):
+            with_hand(p0, bad_cards)  # type: ignore[arg-type]
 
+    with pytest.raises(ValueError):
+        make_state(players=[("p1", "Alice", ["card-001"], "extra"), ("p2", "Bob")])  # type: ignore[list-item]
+    with pytest.raises(ValueError):
+        make_state(players=[("p1",), ("p2", "Bob")])  # type: ignore[list-item]
+    with pytest.raises(TypeError):
+        make_state(players=["ab", "cd"])  # type: ignore[list-item]
+    with pytest.raises(TypeError):
+        make_state(players=[(123, "Alice"), ("p2", "Bob")])  # type: ignore[list-item]

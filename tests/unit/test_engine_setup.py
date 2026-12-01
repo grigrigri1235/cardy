@@ -183,3 +183,57 @@ def test_engine_adapter_multi_round_seeded_deal_and_serializer_safety() -> None:
     for hidden_card in round_two.deck.cards + round_two.players[1].hand.cards:
         assert hidden_card.card_id not in encoded
 
+
+def test_start_game_max_players_exact_deck_exhaustion_tuple_and_unseeded_variance(
+    sample_config: GameConfig,
+) -> None:
+    cfg = _cfg(deck_size=8, initial_hand_size=2, min_players=2, max_players=4)
+    lobby = create_game(cfg)
+    tuple_players = (("p-1", "A"), ("p-2", "B"), ("p-3", "C"), ("p-4", "D"))
+    playing = start_game(lobby, tuple_players, random.Random(5))
+    assert len(playing.players) == 4
+    assert playing.deck == Deck(())
+
+    gen_playing = start_game(lobby, (pair for pair in tuple_players), random.Random(5))
+    assert gen_playing == playing
+
+    sample_lobby = create_game(sample_config)
+    deals = {
+        start_game(sample_lobby, [("p-1", "A"), ("p-2", "B")], None).players[0].hand
+        for _ in range(5)
+    }
+    assert len(deals) > 1
+
+
+def test_setup_direct_call_type_and_player_entry_validation() -> None:
+    with pytest.raises(TypeError):
+        create_game({"deck_size": 12})  # type: ignore[arg-type]
+
+    lobby = create_game(_cfg())
+    valid_players = [("p-1", "Alice"), ("p-2", "Bob")]
+
+    with pytest.raises(TypeError):
+        start_game(None, valid_players, random.Random(1))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        start_game(lobby, valid_players, 42)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        start_game(lobby, "ab", random.Random(1))  # type: ignore[arg-type]
+
+    bad_phase_state = make_state(phase="LOBBY")  # type: ignore[arg-type]
+    with pytest.raises(InvalidActionError):
+        start_game(bad_phase_state, valid_players, random.Random(1))
+
+    malformed_or_blank_players = [
+        ["ab", "cd"],
+        [("p-1", "Alice", "extra"), ("p-2", "Bob")],
+        [("p-1",), ("p-2", "Bob")],
+        [("", "Alice"), ("p-2", "Bob")],
+        [("   ", "Alice"), ("p-2", "Bob")],
+        [(None, "Alice"), ("p-2", "Bob")],
+        [(123, "Alice"), ("p-2", "Bob")],
+        [("p-1", ""), ("p-2", "Bob")],
+        [("p-1", "   "), ("p-2", "Bob")],
+    ]
+    for bad_players in malformed_or_blank_players:
+        with pytest.raises(InvalidActionError):
+            start_game(lobby, bad_players, random.Random(1))  # type: ignore[arg-type]
