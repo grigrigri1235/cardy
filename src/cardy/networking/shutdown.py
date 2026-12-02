@@ -105,6 +105,8 @@ class GameOverCoordinator:
         self._last_result: EngineResult | None = None
         self._router: GameSessionRouter | None = None
         self._shutdown_thread: threading.Thread | None = None
+        self._close_pending = False
+        self._close_done_event = threading.Event()
 
     @property
     def server(self) -> CardyServer:
@@ -197,23 +199,39 @@ class GameOverCoordinator:
             self._last_result = result
             mode = self._mode
             drain_delay = self._drain_delay
+            server_thread_close = mode is ShutdownMode.CLOSE and self._is_server_thread()
+            if server_thread_close:
+                existing = self._shutdown_thread
+                if existing is None or not existing.is_alive():
+                    self._close_pending = True
+                    self._close_done_event.clear()
 
-        resolved_state = state if state is not None else result.state
-        self._lobby.set_phase(GamePhase.FINISHED)
-        self._broadcaster.broadcast_game_over(result, resolved_state)
+        scheduled_close = False
+        try:
+            resolved_state = state if state is not None else result.state
+            self._lobby.set_phase(GamePhase.FINISHED)
+            self._broadcaster.broadcast_game_over(result, resolved_state)
 
-        if mode is ShutdownMode.KEEP_OPEN:
-            return
+            if mode is ShutdownMode.KEEP_OPEN:
+                return
 
-        if mode is ShutdownMode.CLOSE:
-            if self._is_server_thread():
-                self._schedule_close(drain_delay=drain_delay)
-            else:
-                self.close_session(drain_delay=drain_delay)
-            return
+            if mode is ShutdownMode.CLOSE:
+                if server_thread_close or self._is_server_thread():
+                    self._schedule_close(drain_delay=drain_delay)
+                    scheduled_close = True
+                else:
+                    self.close_session(drain_delay=drain_delay)
+                return
 
-        if mode is ShutdownMode.RESET:
-            self.reset_session(drain_delay=drain_delay)
+            if mode is ShutdownMode.RESET:
+                self.reset_session(drain_delay=drain_delay)
+        finally:
+            if server_thread_close and not scheduled_close:
+                with self._lock:
+                    existing = self._shutdown_thread
+                    if existing is None or not existing.is_alive():
+                        self._close_pending = False
+                        self._close_done_event.set()
 
     def close_session(self, *, drain_delay: float | None = None) -> None:
         """Cleanly close client connections and stop ``server``."""
@@ -236,18 +254,35 @@ class GameOverCoordinator:
             and shutdown_thread.is_alive()
         ):
             shutdown_thread.join(timeout=5.0)
-            if self._server.is_running:
-                self._server.stop()
+            try:
+                if self._server.is_running:
+                    self._server.stop()
+            finally:
+                with self._lock:
+                    self._close_pending = False
+                    self._close_done_event.set()
             return
 
         self._perform_close(drain_delay=resolved_delay)
 
     def wait_for_shutdown(self, timeout: float = 5.0) -> bool:
         """Wait for any scheduled asynchronous ``CLOSE`` shutdown to finish."""
+        deadline = time.monotonic() + max(0.0, timeout)
         with self._lock:
             thread = self._shutdown_thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=timeout)
+            close_pending = self._close_pending
+            done_event = self._close_done_event
+
+        current = threading.current_thread()
+        if close_pending and (thread is None or thread is not current):
+            if not done_event.wait(timeout=max(0.0, timeout)):
+                return False
+            with self._lock:
+                thread = self._shutdown_thread
+
+        if thread is not None and thread is not current:
+            remaining = max(0.0, deadline - time.monotonic())
+            thread.join(timeout=remaining)
             return not thread.is_alive() and not self._server.is_running
         return not self._server.is_running
 
@@ -296,6 +331,10 @@ class GameOverCoordinator:
                 self._lobby.reset(keep_players=True)
             self._handled = False
             self._last_result = None
+            self._close_pending = False
+            self._close_done_event.clear()
+            if self._shutdown_thread is not None and not self._shutdown_thread.is_alive():
+                self._shutdown_thread = None
 
         if resolved_engine is not None and on_reset is not None:
             on_reset(resolved_engine)
@@ -336,6 +375,8 @@ class GameOverCoordinator:
             existing = self._shutdown_thread
             if existing is not None and existing.is_alive():
                 return
+            self._close_pending = True
+            self._close_done_event.clear()
             thread = threading.Thread(
                 target=self._close_worker,
                 args=(drain_delay,),
@@ -352,9 +393,14 @@ class GameOverCoordinator:
             logger.exception("Unhandled error during scheduled GAME_OVER shutdown.")
 
     def _perform_close(self, *, drain_delay: float) -> None:
-        if drain_delay > 0.0 and self._server.is_running:
-            time.sleep(drain_delay)
-        self._server.stop()
+        try:
+            if drain_delay > 0.0 and self._server.is_running:
+                time.sleep(drain_delay)
+            self._server.stop()
+        finally:
+            with self._lock:
+                self._close_pending = False
+                self._close_done_event.set()
 
 
 __all__ = [

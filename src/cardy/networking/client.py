@@ -363,7 +363,6 @@ class CardyClient:
             was_connected = self._connected
             self._connected = False
             self._sock = None
-            self._recv_thread = None
 
         if was_connected and sock is not None:
             try:
@@ -381,6 +380,10 @@ class CardyClient:
 
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=_THREAD_JOIN_TIMEOUT)
+            if not thread.is_alive():
+                with self._state_lock:
+                    if self._recv_thread is thread:
+                        self._recv_thread = None
 
     def __enter__(self) -> CardyClient:
         return self
@@ -395,7 +398,6 @@ class CardyClient:
             if self._sock is sock:
                 self._connected = False
                 self._sock = None
-                self._recv_thread = None
                 return True
             return False
 
@@ -425,15 +427,20 @@ class CardyClient:
             if not self._stop_event.is_set():
                 disconnect_reason = ConnectionClosedError(f"Connection lost: {exc}")
         finally:
-            self._mark_disconnected(sock)
-            _close_socket_quietly(sock)
-            self._incoming.put(None)
+            try:
+                self._mark_disconnected(sock)
+                _close_socket_quietly(sock)
+                self._incoming.put(None)
 
-            if not self._stop_event.is_set() and self._on_disconnect is not None:
-                try:
-                    self._on_disconnect(disconnect_reason)
-                except Exception:
-                    logger.exception("Unhandled exception in on_disconnect callback.")
+                if not self._stop_event.is_set() and self._on_disconnect is not None:
+                    try:
+                        self._on_disconnect(disconnect_reason)
+                    except Exception:
+                        logger.exception("Unhandled exception in on_disconnect callback.")
+            finally:
+                with self._state_lock:
+                    if self._recv_thread is threading.current_thread():
+                        self._recv_thread = None
 
 
 __all__ = [
