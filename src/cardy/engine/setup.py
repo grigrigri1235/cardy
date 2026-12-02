@@ -1,17 +1,20 @@
 """Game creation and dealing (owner: Udi, issue #6).
 
 Day-1 contract stubs: the signatures and docstrings are agreed, the bodies are
-not written yet. Both functions are pure: they never mutate their arguments
+now implemented. Both functions are pure: they never mutate their arguments
 and they raise before producing anything.
 """
 
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 
 from cardy.contracts.config import GameConfig
-from cardy.engine.model import GameState
+from cardy.contracts.engine import GamePhase
+from cardy.contracts.errors import InvalidActionError
+from cardy.engine.model import Card, Deck, GameState, Hand, Player, Table
 
 
 def create_game(config: GameConfig) -> GameState:
@@ -29,7 +32,20 @@ def create_game(config: GameConfig) -> GameState:
     - ``active_player_id = None``, ``winner_id = None``, ``turn_number = 0``,
       ``end_reason = None``
     """
-    raise NotImplementedError("create_game is not implemented yet (Udi, #6).")
+    if not isinstance(config, GameConfig):
+        raise TypeError(f"config must be a GameConfig, got {type(config).__name__}.")
+    deck = Deck(tuple(Card(f"card-{i:03d}") for i in range(1, config.deck_size + 1)))
+    return GameState(
+        config=config,
+        phase=GamePhase.LOBBY,
+        players=(),
+        deck=deck,
+        table=Table(),
+        active_player_id=None,
+        winner_id=None,
+        turn_number=0,
+        end_reason=None,
+    )
 
 
 def start_game(
@@ -67,7 +83,79 @@ def start_game(
     - ``active_player_id`` = the first player's id
     - ``winner_id = None``, ``turn_number = 0``, ``end_reason = None``
     """
-    raise NotImplementedError("start_game is not implemented yet (Udi, #6).")
+    if not isinstance(state, GameState):
+        raise TypeError(f"state must be a GameState, got {type(state).__name__}.")
+    if state.phase is not GamePhase.LOBBY:
+        phase_label = state.phase.value if isinstance(state.phase, GamePhase) else repr(state.phase)
+        raise InvalidActionError(
+            f"start_game requires a LOBBY state, got {phase_label}."
+        )
+    if rng is not None and not callable(getattr(rng, "shuffle", None)):
+        raise TypeError(f"rng must be a random.Random instance or None, got {type(rng).__name__}.")
+    if isinstance(players, (str, bytes, bytearray, memoryview, Mapping, AbstractSet)):
+        raise TypeError("players must be a sequence of (player_id, username) pairs.")
+
+    raw_players = tuple(players)
+    num_players = len(raw_players)
+    if not (state.config.min_players <= num_players <= state.config.max_players):
+        raise InvalidActionError(
+            f"Player count {num_players} is outside allowed range "
+            f"[{state.config.min_players}, {state.config.max_players}]."
+        )
+
+    player_pairs: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+    for entry in raw_players:
+        if isinstance(entry, (str, bytes, bytearray, memoryview)) or not isinstance(entry, Sequence):
+            raise InvalidActionError(
+                "Each player entry must be a (player_id, username) pair."
+            )
+        if len(entry) != 2:
+            raise InvalidActionError(
+                f"Each player entry must have length 2, got {len(entry)}."
+            )
+        player_id, username = entry
+        if not isinstance(player_id, str) or not player_id.strip():
+            raise InvalidActionError("Each player_id must be a non-empty string.")
+        if not isinstance(username, str) or not username.strip():
+            raise InvalidActionError("Each username must be a non-empty string.")
+        if player_id in seen_ids:
+            raise InvalidActionError(f"Duplicate player_id '{player_id}'.")
+        seen_ids.add(player_id)
+        player_pairs.append((player_id, username))
+
+    hand_size = state.config.initial_hand_size
+    cards_needed = num_players * hand_size
+    if len(state.deck.cards) < cards_needed:
+        raise InvalidActionError(
+            f"Deck has {len(state.deck.cards)} cards, but {cards_needed} are needed to deal."
+        )
+
+    active_rng = random.Random() if rng is None else rng
+    cards = list(state.deck.cards)
+    active_rng.shuffle(cards)
+
+    seated_players = tuple(
+        Player(
+            player_id=player_id,
+            username=username,
+            hand=Hand(tuple(cards[i * hand_size : (i + 1) * hand_size])),
+        )
+        for i, (player_id, username) in enumerate(player_pairs)
+    )
+    remaining_deck = Deck(tuple(cards[cards_needed:]))
+
+    return GameState(
+        config=state.config,
+        phase=GamePhase.PLAYING,
+        players=seated_players,
+        deck=remaining_deck,
+        table=Table(),
+        active_player_id=seated_players[0].player_id,
+        winner_id=None,
+        turn_number=0,
+        end_reason=None,
+    )
 
 
 __all__ = ["create_game", "start_game"]
