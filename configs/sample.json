@@ -1,0 +1,10 @@
+{
+  "game_name": "cardy",
+  "deck_size": 52,
+  "initial_hand_size": 5,
+  "min_players": 2,
+  "max_players": 4,
+  "end_condition": "empty_hand",
+  "max_turns": null,
+  "shuffle_seed": null
+}
