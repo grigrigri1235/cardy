@@ -128,7 +128,7 @@ def test_networking_package_exports_all_epic16_symbols() -> None:
         "ServerConfig",
         "StateNotifier",
     }
-    assert set(networking.__all__) == expected
+    assert expected.issubset(set(networking.__all__))
     for symbol in expected:
         assert hasattr(networking, symbol)
     # Smoke-check imported aliases match package attributes

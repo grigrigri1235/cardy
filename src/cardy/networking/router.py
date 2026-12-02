@@ -13,6 +13,8 @@ from cardy.contracts.engine import (
     PlayCardAction,
 )
 from cardy.contracts.errors import EngineError, InvalidActionError
+from cardy.networking.broadcaster import StateBroadcaster
+from cardy.networking.errors import ErrorResponder
 from cardy.networking.lobby import LobbyManager
 from cardy.networking.server import CardyServer, ClientConnection, DisconnectHandler
 from cardy.protocol.messages import MessageType, WireMessage
@@ -35,12 +37,21 @@ class GameSessionRouter:
         error_notifier: ErrorNotifier | None = None,
         game_over_notifier: GameOverNotifier | None = None,
         disconnect_handler: DisconnectHandler | None = None,
+        broadcaster: StateBroadcaster | None = None,
+        error_responder: ErrorResponder | None = None,
         auto_attach: bool = True,
     ) -> None:
         self._server = server
         self._engine = engine
         self._lobby = lobby
         self._lock = threading.RLock()
+
+        self._broadcaster = (
+            broadcaster if broadcaster is not None else StateBroadcaster(server, lobby)
+        )
+        self._error_responder = (
+            error_responder if error_responder is not None else ErrorResponder(server)
+        )
 
         self._state_notifier = state_notifier
         self._error_notifier = error_notifier
@@ -65,6 +76,16 @@ class GameSessionRouter:
     def lobby(self) -> LobbyManager:
         """Return the bound ``LobbyManager`` instance."""
         return self._lobby
+
+    @property
+    def broadcaster(self) -> StateBroadcaster:
+        """Return the ``StateBroadcaster`` used for default lobby/state/game-over broadcasts."""
+        return self._broadcaster
+
+    @property
+    def error_responder(self) -> ErrorResponder:
+        """Return the ``ErrorResponder`` used for default sanitized unicast error responses."""
+        return self._error_responder
 
     @property
     def is_attached(self) -> bool:
@@ -142,11 +163,7 @@ class GameSessionRouter:
                         "is_host": player.is_host,
                     },
                 )
-                self._server.broadcast_raw(
-                    MessageType.LOBBY_UPDATE,
-                    self._lobby.to_lobby_payload(),
-                    joined_only=True,
-                )
+                self._broadcaster.broadcast_lobby()
         except EngineError as exc:
             self._notify_error(conn, exc.code, str(exc))
 
@@ -229,11 +246,7 @@ class GameSessionRouter:
                             is_host=True,
                         )
 
-                self._server.broadcast_raw(
-                    MessageType.LOBBY_UPDATE,
-                    self._lobby.to_lobby_payload(),
-                    joined_only=True,
-                )
+                self._broadcaster.broadcast_lobby()
                 return
 
             if not conn.joined or conn.player_id is None:
@@ -250,16 +263,7 @@ class GameSessionRouter:
             notifier(state)
             return
 
-        # Fallback summary broadcast when M2 per-player serializer is not attached yet.
-        self._server.broadcast_raw(
-            MessageType.STATE_UPDATE,
-            {
-                "phase": state.phase.value,
-                "active_player_id": state.active_player_id,
-                "winner_id": state.winner_id,
-            },
-            joined_only=True,
-        )
+        self._broadcaster.broadcast_state(state)
 
     def _notify_game_over(self, result: EngineResult) -> None:
         notifier = self._game_over_notifier
@@ -267,32 +271,14 @@ class GameSessionRouter:
             notifier(result)
             return
 
-        self._server.broadcast_raw(
-            MessageType.GAME_OVER,
-            {
-                "phase": result.state.phase.value,
-                "reason": result.reason,
-                "winner_id": result.winner_id,
-                "winner_username": self._resolve_winner_username(result),
-            },
-            joined_only=True,
-        )
+        self._broadcaster.broadcast_game_over(result)
 
     def _notify_error(self, conn: ClientConnection, code: str, message: str) -> None:
         notifier = self._error_notifier
         if notifier is not None:
             notifier(conn, code, message)
             return
-        self._server.send_error(conn.conn_id, code=code, message=message)
-
-    def _resolve_winner_username(self, result: EngineResult) -> str | None:
-        if result.winner_id is None:
-            return None
-        for player in result.state.players:
-            if player.player_id == result.winner_id:
-                return player.username
-        lobby_player = self._lobby.get_player(result.winner_id)
-        return lobby_player.username if lobby_player is not None else None
+        self._error_responder(conn, code, message)
 
 
 __all__ = [
