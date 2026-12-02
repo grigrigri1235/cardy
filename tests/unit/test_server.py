@@ -519,3 +519,44 @@ def test_stop_closes_active_client_connections_cleanly() -> None:
             assert r2.recv_message(s2) is None
     finally:
         server.stop()
+
+
+def test_stop_joins_handler_thread_that_already_left_registry() -> None:
+    """Regression test: stop() must not return while a handler thread is still alive.
+
+    After a client LEAVE the handler thread removes its own connection from the
+    registry and only then runs on_disconnect. stop() used to join just the
+    threads of connections still in the registry, so it could return while
+    that thread was still running.
+    """
+    entered_disconnect = threading.Event()
+    release_disconnect = threading.Event()
+
+    def _blocking_on_disconnect(_conn: ClientConnection) -> None:
+        entered_disconnect.set()
+        release_disconnect.wait(timeout=5.0)
+
+    server = CardyServer(socket_timeout=0.05, on_disconnect=_blocking_on_disconnect)
+    server.start()
+    releaser = threading.Timer(0.3, release_disconnect.set)
+    try:
+        with raw_tcp_client(server.host, server.port) as (sock, reader):
+            send_message(sock, make_message(MessageType.JOIN, {"username": "Alice"}))
+            assert reader.recv_message(sock)["type"] == "WELCOME"
+            handler_thread = server.connections[0].thread
+            assert handler_thread is not None
+
+            send_message(sock, make_message(MessageType.LEAVE, {}))
+            assert entered_disconnect.wait(timeout=3.0)
+            # The connection is gone from the registry, but its thread is
+            # parked inside on_disconnect until the timer releases it.
+            assert server.connection_count == 0
+            assert handler_thread.is_alive()
+
+            releaser.start()
+            server.stop()
+            assert not handler_thread.is_alive()
+    finally:
+        release_disconnect.set()
+        releaser.cancel()
+        server.stop()

@@ -137,6 +137,11 @@ class CardyServer:
         self._bound_address: tuple[str, int] | None = None
 
         self._connections: dict[str, ClientConnection] = {}
+        # Handler threads are tracked apart from ``_connections``: a connection
+        # leaves the registry (LEAVE, EOF, forced disconnect) before its thread
+        # exits, and ``stop()`` must still be able to join that thread. Dead
+        # threads are pruned lazily, never by the exiting thread itself.
+        self._client_threads: set[threading.Thread] = set()
         self._conn_seq = 0
         self._player_seq = 0
 
@@ -281,6 +286,7 @@ class CardyServer:
 
             active_conns = list(self._connections.values())
             self._connections.clear()
+            client_threads = list(self._client_threads)
 
         if listen_sock is not None:
             try:
@@ -297,10 +303,16 @@ class CardyServer:
         if accept_thread is not None and accept_thread is not current and accept_thread.is_alive():
             accept_thread.join(timeout=timeout)
 
-        for conn in active_conns:
-            thread = conn.thread
-            if thread is not None and thread is not current and thread.is_alive():
+        # Join every handler thread, including those whose connection already
+        # left the registry and are still finishing ``on_disconnect``.
+        for thread in client_threads:
+            if thread is not current and thread.is_alive():
                 thread.join(timeout=timeout)
+
+        with self._lock:
+            self._client_threads.difference_update(
+                [thread for thread in client_threads if not thread.is_alive()]
+            )
 
         if was_running:
             logger.debug("CardyServer stopped cleanly.")
@@ -539,10 +551,15 @@ class CardyServer:
                     )
                     conn.thread = thread
                     self._connections[conn_id] = conn
+                    self._client_threads.difference_update(
+                        [t for t in self._client_threads if not t.is_alive()]
+                    )
+                    self._client_threads.add(thread)
                     try:
                         thread.start()
                     except Exception:
                         self._connections.pop(conn_id, None)
+                        self._client_threads.discard(thread)
                         conn.close_socket()
                         logger.exception("Failed to start client handler thread for %s.", conn_id)
         finally:

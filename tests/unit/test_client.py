@@ -523,10 +523,15 @@ def test_client_close_joins_recv_thread_on_concurrent_server_stop() -> None:
     from cardy.networking.server import CardyServer
 
     def _alive_client_threads() -> list[threading.Thread]:
+        # Only the client's own receiver thread ("cardy-client-<player_id>").
+        # The server's handler threads ("cardy-client-conn-<n>") belong to
+        # server.stop(), which may still be running in the even trials below.
         return [
             t
             for t in threading.enumerate()
-            if t.is_alive() and t.name.startswith("cardy-client-")
+            if t.is_alive()
+            and t.name.startswith("cardy-client-")
+            and not t.name.startswith("cardy-client-conn-")
         ]
 
     for trial in range(20):
@@ -560,6 +565,12 @@ def test_client_close_joins_recv_thread_on_concurrent_server_stop() -> None:
                 )
                 stopper.join(timeout=3.0)
                 assert stop_errors == []
+                # Once server.stop() has returned, its handler threads must be gone too.
+                assert not [
+                    t
+                    for t in threading.enumerate()
+                    if t.is_alive() and t.name.startswith("cardy-client-conn-")
+                ], f"Trial {trial}: cardy-client-conn-* thread still alive after server.stop()"
             else:
                 # Stop server first and call client.close() while _recv_loop is inside on_disconnect
                 server.stop()
