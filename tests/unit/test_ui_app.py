@@ -459,6 +459,14 @@ def test_main_engine_factory_resolution_and_env_fallback(
     assert rc_kw == 0
     assert captured_calls[-1]["engine_factory"] is custom_factory
 
+    # 4. Default engine factory is cardy.engine.adapter:make_engine when unset
+    from cardy.engine.adapter import make_engine
+
+    monkeypatch.delenv("CARDY_ENGINE_FACTORY", raising=False)
+    rc_default = cardy_main.main([], input_fn=lambda _p: "3", output_fn=lambda _s: None)
+    assert rc_default == 0
+    assert captured_calls[-1]["engine_factory"] is make_engine
+
 
 @pytest.mark.parametrize(
     "bad_spec",
