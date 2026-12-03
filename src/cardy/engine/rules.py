@@ -1,0 +1,254 @@
+"""Turns, playing a card, end conditions and player removal (owner: Itamar, #11 + #15).
+
+Day-1 contract stubs: the signatures and docstrings are agreed, the bodies are
+not written yet. All functions are pure: they never mutate *state*, they
+return a new ``GameState``, and they raise before producing anything.
+
+End reasons written to ``GameState.end_reason``:
+
+- ``"empty_hand"``: a player played their last card and wins.
+- ``"insufficient_players"``: fewer than 2 players are left.
+- ``"max_turns"``: ``config.max_turns`` cards were played without a winner.
+
+(The reason ``"player_disconnected"`` is not an end reason. The adapter
+reports it for a removal that does not end the game.)
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from cardy.contracts.engine import GamePhase
+from cardy.contracts.errors import (
+    InvalidActionError,
+    InvalidCardError,
+    OutOfTurnError,
+    PlayerNotFoundError,
+)
+from cardy.engine.model import GameState, Hand, Table
+
+
+def play_card(state: GameState, player_id: str, card_id: str) -> GameState:
+    """Play *card_id* from *player_id*'s hand onto the table.
+
+    Validate in this order and raise the first error that applies:
+
+    1. ``state.phase`` is not ``PLAYING`` -> ``InvalidActionError``
+    2. *player_id* is not in ``state.players`` -> ``PlayerNotFoundError``
+    3. *player_id* is not ``state.active_player_id`` -> ``OutOfTurnError``
+    4. *card_id* is not in that player's hand -> ``InvalidCardError``
+
+    Then, in this order:
+
+    1. Move the card from the hand to the top of the table (it becomes
+       ``table.top_card``) and add 1 to ``turn_number``.
+    2. Apply ``check_end``.
+    3. Only if the game is not finished, apply ``next_turn``.
+
+    So when the move wins the game, the returned state has
+    ``phase = FINISHED``, ``winner_id = player_id``,
+    ``end_reason = "empty_hand"`` and ``active_player_id = None``. The winner
+    stays in ``players`` (networking looks up the winner's name there).
+    """
+    if state.phase is not GamePhase.PLAYING:
+        raise InvalidActionError(
+            f"Cannot play card while game is in phase {state.phase.value}."
+        )
+
+    player_idx: int | None = None
+    for idx, candidate in enumerate(state.players):
+        if candidate.player_id == player_id:
+            player_idx = idx
+            break
+    if player_idx is None:
+        raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
+
+    if player_id != state.active_player_id:
+        raise OutOfTurnError(
+            f"It is '{state.active_player_id}'s turn, not '{player_id}'s."
+        )
+
+    player = state.players[player_idx]
+    card_idx: int | None = None
+    for idx, card in enumerate(player.hand.cards):
+        if card.card_id == card_id:
+            card_idx = idx
+            break
+    if card_idx is None:
+        raise InvalidCardError(
+            f"Card '{card_id}' is not in player '{player_id}'s hand."
+        )
+
+    played_card = player.hand.cards[card_idx]
+    new_hand = Hand(
+        player.hand.cards[:card_idx] + player.hand.cards[card_idx + 1 :]
+    )
+    new_players = (
+        state.players[:player_idx]
+        + (replace(player, hand=new_hand),)
+        + state.players[player_idx + 1 :]
+    )
+    new_table = Table(state.table.cards + (played_card,))
+    moved = replace(
+        state,
+        players=new_players,
+        table=new_table,
+        turn_number=state.turn_number + 1,
+    )
+    checked = check_end(moved)
+    if checked.phase is GamePhase.PLAYING:
+        return next_turn(checked)
+    return checked
+
+
+def next_turn(state: GameState) -> GameState:
+    """Pass the turn to the next player in seating order.
+
+    The next player is the one after ``state.active_player_id`` in
+    ``state.players``, wrapping from the last player back to the first. Only
+    ``active_player_id`` changes; ``turn_number`` is counted by ``play_card``.
+
+    Raises ``InvalidActionError`` when ``state.phase`` is not ``PLAYING``.
+    """
+    if state.phase is not GamePhase.PLAYING:
+        raise InvalidActionError(
+            f"Cannot advance turn while game is in phase {state.phase.value}."
+        )
+    if not state.players:
+        raise InvalidActionError("Cannot advance turn with no players in the game.")
+    if state.active_player_id is None:
+        raise InvalidActionError(
+            "Cannot advance turn when active_player_id is None."
+        )
+
+    active_idx: int | None = None
+    for idx, player in enumerate(state.players):
+        if player.player_id == state.active_player_id:
+            active_idx = idx
+            break
+    if active_idx is None:
+        raise InvalidActionError(
+            f"Active player '{state.active_player_id}' is not in players."
+        )
+
+    next_idx = (active_idx + 1) % len(state.players)
+    return replace(state, active_player_id=state.players[next_idx].player_id)
+
+
+def check_end(state: GameState) -> GameState:
+    """Return *state* finished if an end condition holds, else *state* unchanged.
+
+    Never raises. If ``state.phase`` is not ``PLAYING``, return *state* as is.
+    Otherwise test these conditions in order and apply the first that holds:
+
+    1. Fewer than 2 players are left -> ``end_reason = "insufficient_players"``;
+       ``winner_id`` = the one remaining player's id, or ``None`` if nobody
+       is left.
+    2. A player has an empty hand -> ``end_reason = "empty_hand"``;
+       ``winner_id`` = that player's id (the first in seating order if there
+       are several).
+    3. ``config.max_turns`` is not ``None`` and ``turn_number >= max_turns``
+       -> ``end_reason = "max_turns"``; ``winner_id`` = the player holding the
+       fewest cards, or ``None`` (a draw) if two or more players tie for the
+       fewest. This rule is a Day-1 default; Itamar may change it before
+       implementing it, and must then update this docstring.
+
+    A finished state always has ``phase = FINISHED`` and
+    ``active_player_id = None``, and keeps all current players (including the
+    winner) in ``players``.
+
+    ``config.end_condition`` is always ``"empty_hand"`` today, which is rule 2.
+    """
+    if state.phase is not GamePhase.PLAYING:
+        return state
+
+    if len(state.players) < 2:
+        winner_id = state.players[0].player_id if state.players else None
+        return replace(
+            state,
+            phase=GamePhase.FINISHED,
+            winner_id=winner_id,
+            end_reason="insufficient_players",
+            active_player_id=None,
+        )
+
+    for player in state.players:
+        if len(player.hand) == 0:
+            return replace(
+                state,
+                phase=GamePhase.FINISHED,
+                winner_id=player.player_id,
+                end_reason="empty_hand",
+                active_player_id=None,
+            )
+
+    if (
+        state.config.max_turns is not None
+        and state.turn_number >= state.config.max_turns
+    ):
+        min_cards = min(len(player.hand) for player in state.players)
+        leaders = tuple(
+            player.player_id
+            for player in state.players
+            if len(player.hand) == min_cards
+        )
+        winner_id = leaders[0] if len(leaders) == 1 else None
+        return replace(
+            state,
+            phase=GamePhase.FINISHED,
+            winner_id=winner_id,
+            end_reason="max_turns",
+            active_player_id=None,
+        )
+
+    return state
+
+
+def remove_player(state: GameState, player_id: str) -> GameState:
+    """Remove *player_id* from the game (called when a player disconnects).
+
+    Raises ``PlayerNotFoundError`` if *player_id* is not in ``state.players``.
+    It must not raise for a player who is in the game, in any phase.
+
+    The player and their hand leave the game; their cards do not go back to
+    the deck or onto the table. The seating order of the others is kept, and
+    ``turn_number`` does not change.
+
+    If ``state.phase`` is ``PLAYING``:
+
+    1. If the removed player was the active player, the turn passes to the
+       player who sat right after them (wrapping to the first player).
+       Otherwise ``active_player_id`` is unchanged.
+    2. Apply ``check_end``. With fewer than 2 players left the game ends:
+       ``phase = FINISHED``, ``end_reason = "insufficient_players"``,
+       ``winner_id`` = the last remaining player (who stays in ``players``),
+       ``active_player_id = None``.
+
+    In any other phase only the player is removed; nothing else changes.
+    """
+    player_idx: int | None = None
+    for idx, player in enumerate(state.players):
+        if player.player_id == player_id:
+            player_idx = idx
+            break
+    if player_idx is None:
+        raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
+
+    new_players = state.players[:player_idx] + state.players[player_idx + 1 :]
+    if state.phase is not GamePhase.PLAYING:
+        return replace(state, players=new_players)
+
+    if state.active_player_id == player_id:
+        new_active = (
+            new_players[player_idx % len(new_players)].player_id
+            if new_players
+            else None
+        )
+    else:
+        new_active = state.active_player_id
+
+    updated = replace(state, players=new_players, active_player_id=new_active)
+    return check_end(updated)
+
+
+__all__ = ["check_end", "next_turn", "play_card", "remove_player"]
