@@ -11,6 +11,8 @@ from cardy.networking.shutdown import ShutdownMode
 from cardy.ui.app import InputFn, OutputFn, run_app
 from cardy.ui.start_screen import EngineFactory
 
+DEFAULT_ENGINE_FACTORY = "cardy.engine.adapter:make_engine"
+
 
 def _load_engine_factory(spec: str) -> EngineFactory:
     """Resolve a ``module.path:callable`` factory specification via ``importlib``."""
@@ -55,7 +57,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Optional engine factory in 'module.path:callable' format "
-            "(falls back to CARDY_ENGINE_FACTORY environment variable)."
+            "(falls back to CARDY_ENGINE_FACTORY, then "
+            f"{DEFAULT_ENGINE_FACTORY})."
         ),
     )
     parser.add_argument(
@@ -127,8 +130,7 @@ def main(
     factory_spec: str | None = args.engine_factory
     if factory_spec is None and resolved_factory is None:
         env_spec = os.environ.get("CARDY_ENGINE_FACTORY", "").strip()
-        if env_spec:
-            factory_spec = env_spec
+        factory_spec = env_spec if env_spec else DEFAULT_ENGINE_FACTORY
 
     if factory_spec is not None:
         try:
