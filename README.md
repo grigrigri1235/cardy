@@ -72,13 +72,13 @@ You need at least **2 players** (for example, two terminal windows on the same m
 
 ### 1. Host a Game (Player 1)
 
-From the repository root (where `configs/sample.json` is located), start Cardy with the built-in core engine factory:
+From the repository root (where `configs/sample.json` is located), start Cardy:
 
 ```bash
-python -m cardy --engine-factory cardy.engine.adapter:make_engine
+cardy
 ```
 
-*(Alternatively, set `CARDY_ENGINE_FACTORY=cardy.engine.adapter:make_engine` and run `python -m cardy`.)*
+*(You can also run `python -m cardy`. To plug in a custom engine implementation, pass `--engine-factory module.path:callable` or set `CARDY_ENGINE_FACTORY`.)*
 
 Follow the interactive prompts:
 1. Choose `1` (**Host a game**).
@@ -95,8 +95,10 @@ Follow the interactive prompts:
 In a second terminal (or on another PC with Cardy installed):
 
 ```bash
-python -m cardy
+cardy
 ```
+
+*(Or `python -m cardy`.)*
 
 Follow the interactive prompts:
 1. Choose `2` (**Join a game**).

@@ -11,6 +11,9 @@ license = {file = "LICENSE"}
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+cardy = "cardy.__main__:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
