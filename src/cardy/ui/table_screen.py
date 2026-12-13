@@ -115,6 +115,46 @@ def _extract_hand_labels(state_payload: Mapping[str, Any]) -> list[str]:
     return labels
 
 
+def format_last_action_line(
+    last_action: Any,
+    player_names: Mapping[str, str] | None = None,
+) -> str:
+    """Return the ``Last Action: ...`` line for a ``last_action`` payload."""
+    if not isinstance(last_action, Mapping):
+        return "Last Action: (none)"
+
+    raw_name = last_action.get("username")
+    raw_id = last_action.get("player_id")
+    if isinstance(raw_name, str) and raw_name.strip():
+        name = raw_name.strip()
+    elif isinstance(raw_id, str) and raw_id and player_names and raw_id in player_names:
+        name = player_names[raw_id]
+    elif isinstance(raw_id, str) and raw_id:
+        name = raw_id
+    else:
+        name = "Someone"
+
+    action_type = last_action.get("action_type")
+    kind = action_type.strip().lower() if isinstance(action_type, str) else ""
+    if kind == "pass":
+        return f"Last Action: {name} passed"
+    if kind == "play":
+        raw_cards = last_action.get("cards")
+        cards = (
+            raw_cards
+            if isinstance(raw_cards, Sequence)
+            and not isinstance(raw_cards, (str, bytes, bytearray))
+            else []
+        )
+        labels = [format_card_label(c) for c in cards]
+        if labels:
+            return f"Last Action: {name} played {', '.join(labels)}"
+        return f"Last Action: {name} played"
+    if kind:
+        return f"Last Action: {name} {kind}"
+    return "Last Action: (none)"
+
+
 def resolve_card_selection(
     selection: str,
     hand_card_ids: Sequence[str],
@@ -255,11 +295,12 @@ def format_table_screen(
                 or (active_player_id is not None and opp_id == active_player_id)
             )
             active_marker = " [ACTIVE]" if is_opp_active else ""
+            passed_marker = " [PASSED]" if opp.get("has_passed") is True else ""
             if opp_name != opp_id:
                 label = f"{opp_name} ({opp_id})"
             else:
                 label = opp_id
-            opponent_lines.append(f"  - {label}: {card_count} card(s){active_marker}")
+            opponent_lines.append(f"  - {label}: {card_count} card(s){active_marker}{passed_marker}")
 
     hand_card_ids = extract_hand_card_ids(payload)
     hand_lines: list[str] = []
@@ -280,6 +321,7 @@ def format_table_screen(
         "==================== TABLE ====================",
         f"Player: {player_header} | Phase: {phase}",
         turn_line,
+        format_last_action_line(payload.get("last_action"), player_names),
         f"Table Pile: {table_count} card(s) | Top Card: {top_card_label}",
         "Opponents:",
         *opponent_lines,
@@ -377,6 +419,7 @@ def format_game_over_notice(
 
 __all__ = [
     "format_card_label",
+    "format_last_action_line",
     "extract_hand_card_ids",
     "format_error_notice",
     "format_game_over_notice",
