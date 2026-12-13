@@ -76,6 +76,45 @@ def extract_hand_card_ids(state_payload: Mapping[str, Any]) -> list[str]:
     return card_ids
 
 
+def format_card_label(card: Any) -> str:
+    """Return a short label for a card payload.
+
+    Cards with string ``rank`` and ``suit`` give e.g. ``10S``; otherwise the
+    ``card_id`` is used (a bare string card is returned as is).
+    """
+    if isinstance(card, str):
+        return card
+    if not isinstance(card, Mapping):
+        return "(empty)"
+    rank = card.get("rank")
+    suit = card.get("suit")
+    if isinstance(rank, str) and rank and isinstance(suit, str) and suit:
+        return f"{rank}{suit[0].upper()}"
+    card_id = card.get("card_id")
+    if isinstance(card_id, str) and card_id:
+        return card_id
+    return "(empty)"
+
+
+def _extract_hand_labels(state_payload: Mapping[str, Any]) -> list[str]:
+    """Labels for the hand cards, in the same order as ``extract_hand_card_ids``."""
+    you = state_payload.get("you")
+    if not isinstance(you, Mapping):
+        return []
+    hand = you.get("hand")
+    if not isinstance(hand, Sequence) or isinstance(hand, (str, bytes, bytearray)):
+        return []
+    labels: list[str] = []
+    for item in hand:
+        if isinstance(item, Mapping):
+            card_id = item.get("card_id")
+            if isinstance(card_id, str) and card_id:
+                labels.append(format_card_label(item))
+        elif isinstance(item, str) and item:
+            labels.append(item)
+    return labels
+
+
 def resolve_card_selection(
     selection: str,
     hand_card_ids: Sequence[str],
@@ -184,10 +223,7 @@ def format_table_screen(
 
     raw_top_card = table_map.get("top_card")
     if isinstance(raw_top_card, Mapping):
-        raw_top_id = raw_top_card.get("card_id")
-        top_card_label = (
-            raw_top_id if isinstance(raw_top_id, str) and raw_top_id else "(empty)"
-        )
+        top_card_label = format_card_label(raw_top_card)
     elif isinstance(raw_top_card, str) and raw_top_card:
         top_card_label = raw_top_card
     else:
@@ -230,8 +266,9 @@ def format_table_screen(
     if not hand_card_ids:
         hand_lines.append("  (empty hand)")
     else:
-        for idx, card_id in enumerate(hand_card_ids, start=1):
-            hand_lines.append(f"  {idx}. {card_id}")
+        hand_labels = _extract_hand_labels(payload)
+        for idx, label in enumerate(hand_labels, start=1):
+            hand_lines.append(f"  {idx}. {label}")
 
     player_header = (
         f"{local_username} ({resolved_local_id})"
@@ -339,6 +376,7 @@ def format_game_over_notice(
 
 
 __all__ = [
+    "format_card_label",
     "extract_hand_card_ids",
     "format_error_notice",
     "format_game_over_notice",
