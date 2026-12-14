@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 
 from cardy.protocol.messages import (
+    PLAYER_FIELD_HAS_PASSED,
+    STATE_FIELD_LAST_ACTION,
     MessageType,
     ProtocolMessageError,
     WireMessage,
@@ -21,6 +23,7 @@ from cardy.protocol.messages import (
         (MessageType.JOIN, "JOIN"),
         (MessageType.START_GAME, "START_GAME"),
         (MessageType.PLAY_CARD, "PLAY_CARD"),
+        (MessageType.ACTION, "ACTION"),
         (MessageType.LEAVE, "LEAVE"),
         (MessageType.WELCOME, "WELCOME"),
         (MessageType.LOBBY_UPDATE, "LOBBY_UPDATE"),
@@ -89,3 +92,29 @@ def test_parse_message_rejects_non_string_type() -> None:
 def test_parse_message_rejects_non_mapping_payload() -> None:
     with pytest.raises(ProtocolMessageError, match="payload"):
         parse_message({"type": "JOIN", "payload": "alice"})
+
+
+def test_action_message_round_trip_play_and_pass() -> None:
+    play = make_message(
+        "ACTION",
+        {"action_type": "play", "payload": {"card_ids": ["card-001"]}},
+    )
+    parsed = parse_message(play)
+    assert parsed.type is MessageType.ACTION
+    assert parsed.payload["payload"] == {"card_ids": ["card-001"]}
+
+    passed = parse_message(
+        make_message(MessageType.ACTION, {"action_type": "pass", "payload": {}})
+    )
+    assert passed.type is MessageType.ACTION
+    assert passed.payload == {"action_type": "pass", "payload": {}}
+
+
+def test_play_card_still_supported() -> None:
+    parsed = parse_message(make_message("PLAY_CARD", {"card_id": "card-001"}))
+    assert parsed.type is MessageType.PLAY_CARD
+
+
+def test_state_update_field_name_constants() -> None:
+    assert STATE_FIELD_LAST_ACTION == "last_action"
+    assert PLAYER_FIELD_HAS_PASSED == "has_passed"

@@ -611,3 +611,54 @@ def test_client_close_inside_on_disconnect_does_not_deadlock() -> None:
             break
         time.sleep(0.01)
     assert not any(t.is_alive() and t.name.startswith("cardy-client-") for t in threading.enumerate())
+
+
+def test_send_action_play_and_pass_helpers_build_wire_payloads() -> None:
+    received_on_server: list[dict[str, Any]] = []
+    done = threading.Event()
+
+    def handler(conn: socket.socket) -> None:
+        reader = FrameReader()
+        assert reader.recv_message(conn) is not None
+        send_message(
+            conn,
+            make_message(
+                MessageType.WELCOME,
+                {"player_id": "p-1", "username": "Alice", "is_host": True},
+            ),
+        )
+        while True:
+            msg = reader.recv_message(conn)
+            if msg is None:
+                break
+            received_on_server.append(msg)
+            if len(received_on_server) >= 3:
+                break
+        done.set()
+
+    with _MockServer(handler) as server:
+        client = CardyClient()
+        client.connect(server.host, server.port, "Alice")
+
+        for bad_type in ("", "   ", None, 5):
+            with pytest.raises(ClientValidationError):
+                client.send_action(bad_type)  # type: ignore[arg-type]
+        with pytest.raises(ClientValidationError):
+            client.send_action("play", ["a1"])  # type: ignore[arg-type]
+        for bad_ids in ([], "a1", ["a1", "a1"], ["a1", ""], ["a1", "  "], [1], None):
+            with pytest.raises(ClientValidationError):
+                client.send_play(bad_ids)  # type: ignore[arg-type]
+
+        client.send_play(["a1", "a2"])
+        client.send_pass()
+        client.send_action("pass")
+
+        assert done.wait(timeout=2.0)
+        assert [m["type"] for m in received_on_server] == ["ACTION"] * 3
+        assert received_on_server[0]["payload"] == {
+            "action_type": "play",
+            "payload": {"card_ids": ["a1", "a2"]},
+        }
+        assert received_on_server[1]["payload"] == {"action_type": "pass", "payload": {}}
+        assert received_on_server[2]["payload"] == {"action_type": "pass", "payload": {}}
+        client.close()
