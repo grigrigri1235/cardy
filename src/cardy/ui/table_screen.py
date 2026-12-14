@@ -76,11 +76,113 @@ def extract_hand_card_ids(state_payload: Mapping[str, Any]) -> list[str]:
     return card_ids
 
 
+def format_card_label(card: Any) -> str:
+    """Return a short label for a card payload.
+
+    Cards with string ``rank`` and ``suit`` give e.g. ``10S``; otherwise the
+    ``card_id`` is used (a bare string card is returned as is).
+    """
+    if isinstance(card, str):
+        return card
+    if not isinstance(card, Mapping):
+        return "(empty)"
+    rank = card.get("rank")
+    suit = card.get("suit")
+    if isinstance(rank, str) and rank and isinstance(suit, str) and suit:
+        return f"{rank}{suit[0].upper()}"
+    card_id = card.get("card_id")
+    if isinstance(card_id, str) and card_id:
+        return card_id
+    return "(empty)"
+
+
+def extract_hand_labels(state_payload: Mapping[str, Any]) -> list[str]:
+    """Labels for the hand cards, in the same order as ``extract_hand_card_ids``."""
+    you = state_payload.get("you")
+    if not isinstance(you, Mapping):
+        return []
+    hand = you.get("hand")
+    if not isinstance(hand, Sequence) or isinstance(hand, (str, bytes, bytearray)):
+        return []
+    labels: list[str] = []
+    for item in hand:
+        if isinstance(item, Mapping):
+            card_id = item.get("card_id")
+            if isinstance(card_id, str) and card_id:
+                labels.append(format_card_label(item))
+        elif isinstance(item, str) and item:
+            labels.append(item)
+    return labels
+
+
+def format_last_action_line(
+    last_action: Any,
+    player_names: Mapping[str, str] | None = None,
+) -> str:
+    """Return the ``Last Action: ...`` line for a ``last_action`` payload."""
+    if not isinstance(last_action, Mapping):
+        return "Last Action: (none)"
+
+    raw_name = last_action.get("username")
+    raw_id = last_action.get("player_id")
+    if isinstance(raw_name, str) and raw_name.strip():
+        name = raw_name.strip()
+    elif isinstance(raw_id, str) and raw_id and player_names and raw_id in player_names:
+        name = player_names[raw_id]
+    elif isinstance(raw_id, str) and raw_id:
+        name = raw_id
+    else:
+        name = "Someone"
+
+    action_type = last_action.get("action_type")
+    kind = action_type.strip().lower() if isinstance(action_type, str) else ""
+    if kind == "pass":
+        return f"Last Action: {name} passed"
+    if kind == "play":
+        raw_cards = last_action.get("cards")
+        cards = (
+            raw_cards
+            if isinstance(raw_cards, Sequence)
+            and not isinstance(raw_cards, (str, bytes, bytearray))
+            else []
+        )
+        labels = [format_card_label(c) for c in cards]
+        if labels:
+            return f"Last Action: {name} played {', '.join(labels)}"
+        return f"Last Action: {name} played"
+    if kind:
+        return f"Last Action: {name} {kind}"
+    return "Last Action: (none)"
+
+
+def is_ambiguous_card_label(
+    selection: str,
+    hand_labels: Sequence[str],
+) -> bool:
+    """Return True if *selection* matches the label of two or more hand cards."""
+    if not isinstance(selection, str) or not isinstance(hand_labels, Sequence):
+        return False
+    wanted = selection.strip().casefold()
+    if not wanted:
+        return False
+    matches = [
+        label
+        for label in hand_labels
+        if isinstance(label, str) and label.casefold() == wanted
+    ]
+    return len(matches) > 1
+
+
 def resolve_card_selection(
     selection: str,
     hand_card_ids: Sequence[str],
+    hand_labels: Sequence[str] | None = None,
 ) -> str | None:
-    """Resolve a 1-based index (e.g. ``"1"``) or exact ``card_id`` from *hand_card_ids*.
+    """Resolve a 1-based index, exact ``card_id`` or displayed label.
+
+    Labels (e.g. ``10S``) come from *hand_labels* (same order as
+    *hand_card_ids*) and match case-insensitively. A label shared by two or
+    more cards is ambiguous and resolves to ``None``.
 
     Returns the matching ``card_id`` or ``None`` if *selection* is invalid.
     """
@@ -104,6 +206,22 @@ def resolve_card_selection(
     for card_id in hand_card_ids:
         if isinstance(card_id, str) and cleaned == card_id:
             return card_id
+
+    if (
+        hand_labels is not None
+        and isinstance(hand_labels, Sequence)
+        and not isinstance(hand_labels, (str, bytes, bytearray))
+        and len(hand_labels) == len(hand_card_ids)
+    ):
+        wanted = cleaned.casefold()
+        matches = [
+            card_id
+            for card_id, label in zip(hand_card_ids, hand_labels)
+            if isinstance(label, str) and label.casefold() == wanted
+        ]
+        if len(matches) == 1:
+            candidate = matches[0]
+            return candidate if isinstance(candidate, str) else str(candidate)
 
     return None
 
@@ -184,10 +302,7 @@ def format_table_screen(
 
     raw_top_card = table_map.get("top_card")
     if isinstance(raw_top_card, Mapping):
-        raw_top_id = raw_top_card.get("card_id")
-        top_card_label = (
-            raw_top_id if isinstance(raw_top_id, str) and raw_top_id else "(empty)"
-        )
+        top_card_label = format_card_label(raw_top_card)
     elif isinstance(raw_top_card, str) and raw_top_card:
         top_card_label = raw_top_card
     else:
@@ -219,19 +334,21 @@ def format_table_screen(
                 or (active_player_id is not None and opp_id == active_player_id)
             )
             active_marker = " [ACTIVE]" if is_opp_active else ""
+            passed_marker = " [PASSED]" if opp.get("has_passed") is True else ""
             if opp_name != opp_id:
                 label = f"{opp_name} ({opp_id})"
             else:
                 label = opp_id
-            opponent_lines.append(f"  - {label}: {card_count} card(s){active_marker}")
+            opponent_lines.append(f"  - {label}: {card_count} card(s){active_marker}{passed_marker}")
 
     hand_card_ids = extract_hand_card_ids(payload)
     hand_lines: list[str] = []
     if not hand_card_ids:
         hand_lines.append("  (empty hand)")
     else:
-        for idx, card_id in enumerate(hand_card_ids, start=1):
-            hand_lines.append(f"  {idx}. {card_id}")
+        hand_labels = extract_hand_labels(payload)
+        for idx, label in enumerate(hand_labels, start=1):
+            hand_lines.append(f"  {idx}. {label}")
 
     player_header = (
         f"{local_username} ({resolved_local_id})"
@@ -243,6 +360,7 @@ def format_table_screen(
         "==================== TABLE ====================",
         f"Player: {player_header} | Phase: {phase}",
         turn_line,
+        format_last_action_line(payload.get("last_action"), player_names),
         f"Table Pile: {table_count} card(s) | Top Card: {top_card_label}",
         "Opponents:",
         *opponent_lines,
@@ -339,7 +457,11 @@ def format_game_over_notice(
 
 
 __all__ = [
+    "format_card_label",
+    "format_last_action_line",
     "extract_hand_card_ids",
+    "extract_hand_labels",
+    "is_ambiguous_card_label",
     "format_error_notice",
     "format_game_over_notice",
     "format_table_screen",
