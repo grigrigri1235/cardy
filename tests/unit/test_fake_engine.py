@@ -7,6 +7,10 @@ import pytest
 from cardy.contracts.engine import (
     CardProtocol,
     GameEngineProtocol,
+    ACTION_PASS,
+    ACTION_PLAY,
+    CUSTOM_STATE_PASSED_PLAYERS,
+    GameAction,
     GamePhase,
     GameStateProtocol,
     HandProtocol,
@@ -86,3 +90,102 @@ def test_fake_engine_remove_player_mid_game_and_forfeit_win() -> None:
 
     with pytest.raises(PlayerNotFoundError):
         engine.remove_player("unknown")
+
+
+def _play(player_id: str, *card_ids: str) -> GameAction:
+    return GameAction(player_id, ACTION_PLAY, {"card_ids": list(card_ids)})
+
+
+def _pass(player_id: str) -> GameAction:
+    return GameAction(player_id, ACTION_PASS, {})
+
+
+def _three_player_engine() -> FakeGameEngine:
+    engine = FakeGameEngine(
+        hands={"p1": ["a1", "a2", "a3"], "p2": ["b1", "b2"], "p3": ["c1", "c2"]},
+        card_attributes={"a1": {"rank": "3", "suit": "H"}},
+    )
+    engine.start_game([("p1", "Alice"), ("p2", "Bob"), ("p3", "Cara")])
+    return engine
+
+
+def test_action_play_plays_all_cards_in_order_and_sets_last_action() -> None:
+    engine = _three_player_engine()
+    result = engine.handle_action(_play("p1", "a2", "a1"))
+
+    assert [c.card_id for c in result.state.table.cards] == ["a2", "a1"]
+    assert result.state.active_player_id == "p2"
+    last = result.state.last_action
+    assert last is not None
+    assert (last.player_id, last.username, last.action_type) == ("p1", "Alice", "play")
+    assert [c.card_id for c in last.cards] == ["a2", "a1"]
+    assert last.cards[1].to_dict() == {"card_id": "a1", "rank": "3", "suit": "H"}
+    assert result.state.custom_state[CUSTOM_STATE_PASSED_PLAYERS] == ()
+
+
+def test_action_play_with_unowned_card_changes_nothing() -> None:
+    engine = _three_player_engine()
+    with pytest.raises(InvalidCardError):
+        engine.handle_action(_play("p1", "a1", "nope"))
+    state = engine.get_state()
+    assert len(state.players[0].hand) == 3
+    assert state.table.top_card is None
+
+
+def test_action_validation_errors() -> None:
+    engine = _three_player_engine()
+    with pytest.raises(OutOfTurnError):
+        engine.handle_action(_play("p2", "b1"))
+    with pytest.raises(PlayerNotFoundError):
+        engine.handle_action(_pass("ghost"))
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(GameAction("p1", "shrug", {}))
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(_play("p1"))
+
+
+def test_pass_on_empty_table_is_invalid() -> None:
+    engine = _three_player_engine()
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(_pass("p1"))
+
+
+def test_pass_skips_passed_players_and_resets_sub_round() -> None:
+    engine = _three_player_engine()
+    engine.handle_action(_play("p1", "a1"))
+
+    res = engine.handle_action(_pass("p2"))
+    assert res.state.active_player_id == "p3"
+    assert res.state.custom_state[CUSTOM_STATE_PASSED_PLAYERS] == ("p2",)
+    assert res.state.last_action is not None
+    assert res.state.last_action.action_type == "pass"
+    assert res.state.last_action.cards == ()
+
+    engine.handle_action(_play("p3", "c1"))
+    # p2 is skipped, so the turn returns to p1.
+    assert engine.get_state().active_player_id == "p1"
+
+    engine.handle_action(_pass("p1"))
+    # Every other active player has passed: table clears, p3 leads again.
+    state = engine.get_state()
+    assert state.table.top_card is None
+    assert state.active_player_id == "p3"
+    assert state.custom_state[CUSTOM_STATE_PASSED_PLAYERS] == ()
+    assert state.last_action is not None
+    assert state.last_action.action_type == "pass"
+
+
+def test_action_play_winning_last_cards_finishes_game() -> None:
+    engine = _three_player_engine()
+    engine.handle_action(_play("p1", "a1"))
+    result = engine.handle_action(_play("p2", "b1", "b2"))
+    assert result.game_over is True
+    assert result.winner_id == "p2"
+    assert result.state.active_player_id is None
+
+
+def test_old_play_card_action_still_sets_last_action() -> None:
+    engine = _three_player_engine()
+    result = engine.handle_action(PlayCardAction(player_id="p1", card_id="a1"))
+    assert result.state.last_action is not None
+    assert [c.card_id for c in result.state.last_action.cards] == ["a1"]

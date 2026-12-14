@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from cardy.contracts.engine import (
+    ACTION_PASS,
+    ACTION_PLAY,
     EngineResult,
+    GameAction,
     GameEngineProtocol,
     GamePhase,
     GameStateProtocol,
@@ -208,6 +212,7 @@ class GameSessionRouter:
             self._server.register_handler(MessageType.JOIN, self._handle_join)
             self._server.register_handler(MessageType.START_GAME, self._handle_start_game)
             self._server.register_handler(MessageType.PLAY_CARD, self._handle_play_card)
+            self._server.register_handler(MessageType.ACTION, self._handle_action)
             self._server.register_handler(MessageType.LEAVE, self._handle_leave)
             self._server.set_on_disconnect(self.handle_disconnect)
             self._attached = True
@@ -218,6 +223,7 @@ class GameSessionRouter:
             self._server.unregister_handler(MessageType.JOIN)
             self._server.unregister_handler(MessageType.START_GAME)
             self._server.unregister_handler(MessageType.PLAY_CARD)
+            self._server.unregister_handler(MessageType.ACTION)
             self._server.unregister_handler(MessageType.LEAVE)
             self._server.set_on_disconnect(None)
             self._attached = False
@@ -294,13 +300,70 @@ class GameSessionRouter:
 
         # Never trust any client-supplied player_id; bind to authenticated connection identity.
         action = PlayCardAction(player_id=conn.player_id, card_id=raw_card_id)
+        self._dispatch_action(conn, action, "play card")
 
+    def _handle_action(self, conn: ClientConnection, wire_msg: WireMessage) -> None:
+        if not conn.joined or conn.player_id is None:
+            self._notify_error(
+                conn,
+                "HANDSHAKE_REQUIRED",
+                "First message must be JOIN before sending an action.",
+            )
+            return
+
+        payload = wire_msg.payload
+        action_type = payload.get("action_type")
+        if action_type not in (ACTION_PLAY, ACTION_PASS):
+            self._notify_error(
+                conn,
+                "INVALID_ACTION",
+                "ACTION payload field 'action_type' must be 'play' or 'pass'.",
+            )
+            return
+
+        raw_inner = payload.get("payload", {})
+        if raw_inner is None:
+            raw_inner = {}
+        if not isinstance(raw_inner, Mapping):
+            self._notify_error(
+                conn,
+                "INVALID_ACTION",
+                "ACTION payload field 'payload' must be an object.",
+            )
+            return
+
+        inner: dict[str, Any] = {}
+        if action_type == ACTION_PLAY:
+            card_ids = raw_inner.get("card_ids")
+            if (
+                not isinstance(card_ids, list)
+                or not card_ids
+                or any(not isinstance(c, str) or not c.strip() for c in card_ids)
+                or len(set(card_ids)) != len(card_ids)
+            ):
+                self._notify_error(
+                    conn,
+                    "INVALID_ACTION",
+                    "ACTION play requires 'card_ids': a non-empty list of unique, "
+                    "non-empty strings.",
+                )
+                return
+            inner = {"card_ids": list(card_ids)}
+
+        # Never trust any client-supplied player_id; bind to authenticated connection identity.
+        action = GameAction(player_id=conn.player_id, action_type=action_type, payload=inner)
+        self._dispatch_action(conn, action, "act")
+
+    def _dispatch_action(
+        self, conn: ClientConnection, action: PlayCardAction | GameAction, verb: str
+    ) -> None:
+        """Check the phase, run *action* on the engine and fan out state or game over."""
         game_over_result: EngineResult | None = None
         try:
             with self._lock:
                 if self._lobby.phase != GamePhase.PLAYING:
                     raise InvalidActionError(
-                        f"Cannot play card while game is in phase {self._lobby.phase.value}."
+                        f"Cannot {verb} while game is in phase {self._lobby.phase.value}."
                     )
 
                 result = self._engine.handle_action(action)

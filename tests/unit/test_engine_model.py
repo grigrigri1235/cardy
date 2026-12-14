@@ -129,8 +129,8 @@ def test_serializer_reads_model_state_and_never_leaks_deck_or_seed() -> None:
     assert payload["phase"] == "PLAYING"
     assert payload["you"]["hand"] == [{"card_id": "card-003"}]
     assert payload["players"] == [
-        {"player_id": "player-4", "username": "Alice", "card_count": 2, "is_active": True},
-        {"player_id": "player-7", "username": "Bob", "card_count": 1, "is_active": False},
+        {"player_id": "player-4", "username": "Alice", "card_count": 2, "is_active": True, "has_passed": False},
+        {"player_id": "player-7", "username": "Bob", "card_count": 1, "is_active": False, "has_passed": False},
     ]
     assert payload["table"] == {
         "cards": [{"card_id": "card-004"}],
