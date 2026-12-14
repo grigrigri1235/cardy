@@ -12,7 +12,13 @@ from typing import Any
 import pytest
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import EngineResult, GamePhase, GameStateProtocol
+from cardy.contracts.engine import (
+    EngineResult,
+    GameAction,
+    GamePhase,
+    GameStateProtocol,
+    PlayCardAction,
+)
 from cardy.networking.client import CardyClient, ClientError
 from cardy.networking.lobby import LobbyManager
 from cardy.networking.router import GameSessionRouter
@@ -567,3 +573,155 @@ def test_concurrent_joins_preserve_atomic_single_host_and_order() -> None:
         assert sum(1 for w in welcomes if w["is_host"]) == 1
         assert len({w["player_id"] for w in welcomes}) == num_clients
         assert wait_until(lambda: lobby.player_count == 0)
+
+
+# ---------------------------------------------------------------------------
+# ACTION routing (#87)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingEngine(FakeGameEngine):
+    """Fake engine that records every action and returns the unchanged state."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.actions: list[Any] = []
+
+    def handle_action(self, action: Any) -> EngineResult:
+        self.actions.append(action)
+        return EngineResult(state=self.get_state())
+
+
+def _make_recording_session() -> tuple[CardyServer, _RecordingEngine, LobbyManager, GameSessionRouter]:
+    cfg = GameConfig(
+        deck_size=52,
+        initial_hand_size=3,
+        min_players=2,
+        max_players=4,
+        game_name="router-action-test",
+    )
+    server = CardyServer(socket_timeout=0.05)
+    engine = _RecordingEngine(config=cfg, cards_per_player=3)
+    lobby = LobbyManager(cfg)
+    router = GameSessionRouter(server, engine, lobby)
+    return server, engine, lobby, router
+
+
+def _start_two_player_game(
+    server: CardyServer, c1: CardyClient, c2: CardyClient
+) -> None:
+    c1.connect(server.host, server.port, "Alice")
+    c2.connect(server.host, server.port, "Bob")
+    _recv_until_type(c1, MessageType.LOBBY_UPDATE)
+    _recv_until_type(c2, MessageType.LOBBY_UPDATE)
+    c1.send_start_game()
+    _recv_until_type(c1, MessageType.STATE_UPDATE)
+    _recv_until_type(c2, MessageType.STATE_UPDATE)
+
+
+def test_action_before_join_is_rejected_with_handshake_required() -> None:
+    server, engine, _lobby, _router = _make_recording_session()
+    with server:
+        with raw_tcp_client(server.host, server.port) as (sock, reader):
+            send_message(
+                sock,
+                make_message(MessageType.ACTION, {"action_type": "pass", "payload": {}}),
+            )
+            err = reader.recv_message(sock)
+            assert err is not None and err["type"] == "ERROR"
+            assert err["payload"]["code"] == "HANDSHAKE_REQUIRED"
+    assert engine.actions == []
+
+
+def test_action_play_and_pass_reach_engine_as_game_action_with_bound_player_id() -> None:
+    server, engine, _lobby, _router = _make_recording_session()
+    with server:
+        with CardyClient() as c1, CardyClient() as c2:
+            _start_two_player_game(server, c1, c2)
+
+            c1.send_play(["a1", "a2"])
+            _recv_until_type(c1, MessageType.STATE_UPDATE)
+            c2.send_pass()
+            _recv_until_type(c2, MessageType.STATE_UPDATE)
+            # Spoofed player_ids (outer and inner) are ignored.
+            c2.send(
+                MessageType.ACTION,
+                {
+                    "action_type": "play",
+                    "player_id": "player-1",
+                    "payload": {"card_ids": ["b1"], "player_id": "player-1"},
+                },
+            )
+            _recv_until_type(c2, MessageType.STATE_UPDATE)
+
+    assert len(engine.actions) == 3
+    assert all(isinstance(a, GameAction) for a in engine.actions)
+    play, pass_, spoof = engine.actions
+    assert (play.player_id, play.action_type) == ("player-1", "play")
+    assert dict(play.payload) == {"card_ids": ("a1", "a2")}
+    assert (pass_.player_id, pass_.action_type) == ("player-2", "pass")
+    assert dict(pass_.payload) == {}
+    assert spoof.player_id == "player-2"
+    assert dict(spoof.payload) == {"card_ids": ("b1",)}
+
+
+def test_action_bad_payloads_get_unicast_invalid_action_error() -> None:
+    server, engine, _lobby, _router = _make_recording_session()
+    bad_payloads: list[dict[str, Any]] = [
+        {},
+        {"action_type": "dance", "payload": {}},
+        {"action_type": 7, "payload": {}},
+        {"action_type": "play", "payload": "a1"},
+        {"action_type": "play", "payload": {}},
+        {"action_type": "play", "payload": {"card_ids": []}},
+        {"action_type": "play", "payload": {"card_ids": "a1"}},
+        {"action_type": "play", "payload": {"card_ids": ["a1", "a1"]}},
+        {"action_type": "play", "payload": {"card_ids": ["a1", "  "]}},
+        {"action_type": "play", "payload": {"card_ids": ["a1", 3]}},
+    ]
+    with server:
+        with CardyClient() as c1, CardyClient() as c2:
+            _start_two_player_game(server, c1, c2)
+            for bad in bad_payloads:
+                c1.send(MessageType.ACTION, bad)
+                err = _recv_until_type(c1, MessageType.ERROR)
+                assert err["code"] == "INVALID_ACTION", bad
+            # Errors are unicast: the other client got nothing.
+            assert c2.receive(timeout=0.1) is None
+    assert engine.actions == []
+
+
+def test_action_outside_playing_phase_is_rejected_and_play_card_still_routes() -> None:
+    server, engine, _lobby, _router = _make_recording_session()
+    with server:
+        with CardyClient() as c1, CardyClient() as c2:
+            c1.connect(server.host, server.port, "Alice")
+            c2.connect(server.host, server.port, "Bob")
+            _recv_until_type(c1, MessageType.LOBBY_UPDATE)
+            _recv_until_type(c2, MessageType.LOBBY_UPDATE)
+
+            c1.send_pass()
+            err = _recv_until_type(c1, MessageType.ERROR)
+            assert err["code"] == "INVALID_ACTION"
+            assert engine.actions == []
+
+            c1.send_start_game()
+            _recv_until_type(c1, MessageType.STATE_UPDATE)
+            _recv_until_type(c2, MessageType.STATE_UPDATE)
+
+            c1.send_play_card("a1")
+            _recv_until_type(c1, MessageType.STATE_UPDATE)
+
+    assert len(engine.actions) == 1
+    legacy = engine.actions[0]
+    assert isinstance(legacy, PlayCardAction)
+    assert (legacy.player_id, legacy.card_id) == ("player-1", "a1")
+
+
+def test_action_handler_is_registered_on_attach_and_removed_on_detach() -> None:
+    server, _engine, _lobby, router = _make_recording_session()
+    assert MessageType.ACTION in server._handlers
+    router.detach()
+    assert MessageType.ACTION not in server._handlers
+    router.attach()
+    assert MessageType.ACTION in server._handlers

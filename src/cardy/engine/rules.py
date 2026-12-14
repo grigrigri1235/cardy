@@ -16,16 +16,61 @@ reports it for a removal that does not end the game.)
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
-from cardy.contracts.engine import GamePhase
+from cardy.contracts.engine import ACTION_PASS, ACTION_PLAY, GameAction, GamePhase
 from cardy.contracts.errors import (
     InvalidActionError,
     InvalidCardError,
     OutOfTurnError,
     PlayerNotFoundError,
 )
-from cardy.engine.model import GameState, Hand, Table
+from cardy.engine.model import Card, GameState, Hand, Player, Table
+
+if TYPE_CHECKING:
+    from cardy.engine.hooks import HookSet
+
+
+def move_cards_to_table(
+    state: GameState, player_id: str, card_ids: Sequence[str]
+) -> GameState:
+    """Move the cards *card_ids* from *player_id*'s hand onto the table.
+
+    The cards land on the table in the given order, so the last id ends up on
+    top. Nothing else changes: no turn change, no ``turn_number``, no end
+    check. Raises ``PlayerNotFoundError`` for an unknown player and
+    ``InvalidCardError`` if a card is not in the hand (or is named twice).
+    """
+    player_idx = _player_index(state, player_id)
+    player = state.players[player_idx]
+    remaining = list(player.hand.cards)
+    moved: list[Card] = []
+    for card_id in card_ids:
+        found = next((i for i, c in enumerate(remaining) if c.card_id == card_id), None)
+        if found is None:
+            raise InvalidCardError(
+                f"Card '{card_id}' is not in player '{player_id}'s hand."
+            )
+        moved.append(remaining.pop(found))
+    new_players = (
+        state.players[:player_idx]
+        + (replace(player, hand=Hand(tuple(remaining))),)
+        + state.players[player_idx + 1 :]
+    )
+    return replace(
+        state,
+        players=new_players,
+        table=Table(state.table.cards + tuple(moved)),
+    )
+
+
+def _player_index(state: GameState, player_id: str) -> int:
+    for idx, candidate in enumerate(state.players):
+        if candidate.player_id == player_id:
+            return idx
+    raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
 
 
 def play_card(state: GameState, player_id: str, card_id: str) -> GameState:
@@ -50,55 +95,69 @@ def play_card(state: GameState, player_id: str, card_id: str) -> GameState:
     ``end_reason = "empty_hand"`` and ``active_player_id = None``. The winner
     stays in ``players`` (networking looks up the winner's name there).
     """
+    from cardy.engine.hooks import DEFAULT_HOOKS
+
+    action = GameAction(player_id, ACTION_PLAY, {"card_ids": [card_id]})
+    return handle_action(state, action, DEFAULT_HOOKS)
+
+
+def handle_action(state: GameState, action: GameAction, hooks: HookSet) -> GameState:
+    """Run *action* through the generic checks and the five rules hooks.
+
+    Order:
+
+    1. Generic checks, first error wins: phase is not ``PLAYING`` ->
+       ``InvalidActionError``; unknown player -> ``PlayerNotFoundError``; not
+       the active player -> ``OutOfTurnError``; ``action_type`` is not
+       ``play`` or ``pass`` -> ``InvalidActionError``; for ``play``,
+       ``card_ids`` is not a non-empty list of unique non-empty strings that
+       are all in the hand -> ``InvalidCardError``.
+    2. ``hooks.validate_action`` (raises for an illegal move).
+    3. ``hooks.apply_action`` (moves cards, updates ``custom_state``).
+    4. ``turn_number`` grows by 1 for a ``play``. A pass does not count.
+    5. ``hooks.check_end``. Only if the game is still ``PLAYING``:
+       ``hooks.next_turn``.
+
+    Pure: *state* is never changed, and an error leaves it as it was.
+    """
     if state.phase is not GamePhase.PLAYING:
         raise InvalidActionError(
             f"Cannot play card while game is in phase {state.phase.value}."
         )
-
-    player_idx: int | None = None
-    for idx, candidate in enumerate(state.players):
-        if candidate.player_id == player_id:
-            player_idx = idx
-            break
-    if player_idx is None:
-        raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
-
-    if player_id != state.active_player_id:
+    player_idx = _player_index(state, action.player_id)
+    if action.player_id != state.active_player_id:
         raise OutOfTurnError(
-            f"It is '{state.active_player_id}'s turn, not '{player_id}'s."
+            f"It is '{state.active_player_id}'s turn, not '{action.player_id}'s."
         )
+    if action.action_type not in (ACTION_PLAY, ACTION_PASS):
+        raise InvalidActionError(f"Unknown action type {action.action_type!r}.")
+    if action.action_type == ACTION_PLAY:
+        _check_play_cards(state.players[player_idx], action)
 
-    player = state.players[player_idx]
-    card_idx: int | None = None
-    for idx, card in enumerate(player.hand.cards):
-        if card.card_id == card_id:
-            card_idx = idx
-            break
-    if card_idx is None:
-        raise InvalidCardError(
-            f"Card '{card_id}' is not in player '{player_id}'s hand."
-        )
-
-    played_card = player.hand.cards[card_idx]
-    new_hand = Hand(
-        player.hand.cards[:card_idx] + player.hand.cards[card_idx + 1 :]
-    )
-    new_players = (
-        state.players[:player_idx]
-        + (replace(player, hand=new_hand),)
-        + state.players[player_idx + 1 :]
-    )
-    new_table = Table(state.table.cards + (played_card,))
-    moved = replace(
-        state,
-        players=new_players,
-        table=new_table,
-        turn_number=state.turn_number + 1,
-    )
-    checked = check_end(moved)
+    hooks.validate_action(state, action)
+    applied = hooks.apply_action(state, action)
+    if action.action_type == ACTION_PLAY:
+        applied = replace(applied, turn_number=applied.turn_number + 1)
+    checked = hooks.check_end(applied)
     if checked.phase is GamePhase.PLAYING:
-        return next_turn(checked)
+        return hooks.next_turn(checked, action)
     return checked
+
+
+def _check_play_cards(player: Player, action: GameAction) -> None:
+    card_ids = action.payload.get("card_ids")
+    if not isinstance(card_ids, tuple) or not card_ids:
+        raise InvalidCardError("A play needs a non-empty list of card_ids.")
+    if not all(isinstance(c, str) and c for c in card_ids):
+        raise InvalidCardError("card_ids must be non-empty strings.")
+    if len(set(card_ids)) != len(card_ids):
+        raise InvalidCardError("card_ids must not repeat a card.")
+    held = {card.card_id for card in player.hand.cards}
+    for card_id in card_ids:
+        if card_id not in held:
+            raise InvalidCardError(
+                f"Card '{card_id}' is not in player '{player.player_id}'s hand."
+            )
 
 
 def next_turn(state: GameState) -> GameState:
@@ -226,14 +285,32 @@ def remove_player(state: GameState, player_id: str) -> GameState:
 
     In any other phase only the player is removed; nothing else changes.
     """
-    player_idx: int | None = None
-    for idx, player in enumerate(state.players):
-        if player.player_id == player_id:
-            player_idx = idx
-            break
-    if player_idx is None:
-        raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
+    updated = _remove_generic(state, player_id)
+    if state.phase is not GamePhase.PLAYING:
+        return updated
+    return check_end(updated)
 
+
+def remove_player_with_hooks(
+    state: GameState, player_id: str, hooks: HookSet
+) -> GameState:
+    """Remove *player_id* like ``remove_player``, but through the hooks.
+
+    Order: the generic removal (without ``check_end``); then, only if the game
+    is ``PLAYING``, ``hooks.on_player_removed(before, after, player_id)`` and
+    ``hooks.check_end``. In any other phase only the player is removed.
+    Raises ``PlayerNotFoundError`` for an unknown player.
+    """
+    updated = _remove_generic(state, player_id)
+    if state.phase is not GamePhase.PLAYING:
+        return updated
+    fixed = hooks.on_player_removed(state, updated, player_id)
+    return hooks.check_end(fixed)
+
+
+def _remove_generic(state: GameState, player_id: str) -> GameState:
+    """Drop the player and fix ``active_player_id``; no end check."""
+    player_idx = _player_index(state, player_id)
     new_players = state.players[:player_idx] + state.players[player_idx + 1 :]
     if state.phase is not GamePhase.PLAYING:
         return replace(state, players=new_players)
@@ -246,9 +323,15 @@ def remove_player(state: GameState, player_id: str) -> GameState:
         )
     else:
         new_active = state.active_player_id
-
-    updated = replace(state, players=new_players, active_player_id=new_active)
-    return check_end(updated)
+    return replace(state, players=new_players, active_player_id=new_active)
 
 
-__all__ = ["check_end", "next_turn", "play_card", "remove_player"]
+__all__ = [
+    "check_end",
+    "handle_action",
+    "move_cards_to_table",
+    "next_turn",
+    "play_card",
+    "remove_player",
+    "remove_player_with_hooks",
+]
