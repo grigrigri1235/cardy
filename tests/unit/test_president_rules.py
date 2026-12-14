@@ -573,3 +573,31 @@ def test_pass_right_after_a_two_is_rejected_table_is_empty() -> None:
     state = act(two_state("A"), play("p1", "a2"))
     with pytest.raises(InvalidActionError):
         act(state, passing("p1"))
+
+
+# --- #84 ------------------------------------------------------------------------
+
+
+def test_two_as_final_card_wins_at_once_even_over_ace() -> None:
+    state = make_state(
+        players=[("p1", "A", [card("a2", "2")]), ("p2", "B", hand3("b"))],
+        table=[card("t", "A")],
+    )
+    new = act(state, play("p1", "a2"))
+    assert new.phase is GamePhase.FINISHED
+    assert new.winner_id == "p1"
+    assert new.end_reason == "empty_hand"
+    assert new.active_player_id is None
+    assert len(new.players[0].hand) == 0
+
+
+def test_two_as_final_card_wins_when_it_clears_the_table_too() -> None:
+    state = make_state(
+        players=[("p1", "A", [card("a2", "2")]), ("p2", "B", hand3("b")), ("p3", "C", hand3("c"))],
+        custom_state={"passed_player_ids": ("p3",), "last_play_player_id": None},
+    )
+    new = act(state, play("p1", "a2"))
+    assert new.winner_id == "p1"
+    assert new.end_reason == "empty_hand"
+    assert new.table.cards == ()
+    assert new.turn_number == 1
