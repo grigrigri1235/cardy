@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
     ACTION_PASS,
     ACTION_PLAY,
+    CUSTOM_STATE_PASSED_PLAYERS,
     EngineResult,
     GameAction,
     GamePhase,
+    LastAction,
     PlayCardAction,
 )
 from cardy.contracts.errors import (
@@ -28,9 +31,10 @@ class FakeCard:
     """Minimal test card implementing CardProtocol."""
 
     card_id: str
+    attributes: Mapping[str, Any] = field(default_factory=dict, compare=False, hash=False)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"card_id": self.card_id}
+        return {"card_id": self.card_id, **self.attributes}
 
 
 class FakeHand:
@@ -89,6 +93,10 @@ class FakeGameState:
     table: FakeTable
     active_player_id: str | None
     winner_id: str | None
+    last_action: LastAction | None = None
+    custom_state: Mapping[str, Any] = field(
+        default_factory=lambda: MappingProxyType({CUSTOM_STATE_PASSED_PLAYERS: ()})
+    )
 
 
 class FakeGameEngine:
@@ -100,10 +108,14 @@ class FakeGameEngine:
         *,
         hands: Mapping[str, Sequence[str]] | None = None,
         cards_per_player: int | None = None,
+        card_attributes: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
+        self._card_attributes = {
+            cid: dict(attrs) for cid, attrs in (card_attributes or {}).items()
+        }
         self._config = config
         self._preset_hands = {
-            pid: [FakeCard(cid) for cid in cids]
+            pid: [self._make_card(cid) for cid in cids]
             for pid, cids in (hands or {}).items()
         }
         if cards_per_player is not None:
@@ -119,6 +131,10 @@ class FakeGameEngine:
         self._active_player_id: str | None = None
         self._winner_id: str | None = None
         self._passed: set[str] = set()
+        self._last_action: LastAction | None = None
+
+    def _make_card(self, card_id: str) -> FakeCard:
+        return FakeCard(card_id, self._card_attributes.get(card_id, {}))
 
     def _snapshot(self) -> FakeGameState:
         # Snapshot hands & table so previously returned states remain stable
@@ -136,6 +152,14 @@ class FakeGameEngine:
             table=FakeTable(self._table.cards),
             active_player_id=self._active_player_id,
             winner_id=self._winner_id,
+            last_action=self._last_action,
+            custom_state=MappingProxyType(
+                {
+                    CUSTOM_STATE_PASSED_PLAYERS: tuple(
+                        p.player_id for p in self._players if p.player_id in self._passed
+                    )
+                }
+            ),
         )
 
     def start_game(self, players: Sequence[tuple[str, str]]) -> FakeGameState:
@@ -162,7 +186,7 @@ class FakeGameEngine:
                 cards = list(self._preset_hands[player_id])
             else:
                 cards = [
-                    FakeCard(f"c-{p_idx}-{c_idx}")
+                    self._make_card(f"c-{p_idx}-{c_idx}")
                     for c_idx in range(self._cards_per_player)
                 ]
             initialized_players.append(
@@ -179,6 +203,7 @@ class FakeGameEngine:
         self._active_player_id = self._players[0].player_id
         self._winner_id = None
         self._passed = set()
+        self._last_action = None
         return self._snapshot()
 
     def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
@@ -219,8 +244,15 @@ class FakeGameEngine:
         for card_id in card_ids:
             if card_id not in owned:
                 raise InvalidCardError(f"Card '{card_id}' is not in player's hand.")
-        for card_id in card_ids:
-            self._table.push(player.hand.remove(card_id))
+        played = tuple(player.hand.remove(card_id) for card_id in card_ids)
+        for card in played:
+            self._table.push(card)
+        self._last_action = LastAction(
+            player_id=player.player_id,
+            username=player.username,
+            action_type=ACTION_PLAY,
+            cards=played,
+        )
 
         if len(player.hand) == 0:
             self._phase = GamePhase.FINISHED
@@ -244,7 +276,13 @@ class FakeGameEngine:
     def _pass(self, player_idx: int) -> EngineResult:
         if self._table.top_card is None:
             raise InvalidActionError("Cannot pass on an empty table.")
-        self._passed.add(self._players[player_idx].player_id)
+        passer = self._players[player_idx]
+        self._passed.add(passer.player_id)
+        self._last_action = LastAction(
+            player_id=passer.player_id,
+            username=passer.username,
+            action_type=ACTION_PASS,
+        )
 
         remaining = [p for p in self._players if p.player_id not in self._passed]
         if len(remaining) <= 1:
