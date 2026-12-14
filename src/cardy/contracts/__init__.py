@@ -16,6 +16,7 @@ from cardy.contracts.engine import (
     PlayCardAction,
     PlayerProtocol,
     TableProtocol,
+    freeze_custom_state,
 )
 from cardy.contracts.errors import (
     EngineError,
@@ -48,4 +49,5 @@ __all__ = [
     "PlayerNotFoundError",
     "PlayerProtocol",
     "TableProtocol",
+    "freeze_custom_state",
 ]

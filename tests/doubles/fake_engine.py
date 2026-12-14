@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import Any
 
 from cardy.contracts.config import GameConfig
@@ -17,6 +16,7 @@ from cardy.contracts.engine import (
     GamePhase,
     LastAction,
     PlayCardAction,
+    freeze_custom_state,
 )
 from cardy.contracts.errors import (
     InvalidActionError,
@@ -95,7 +95,7 @@ class FakeGameState:
     winner_id: str | None
     last_action: LastAction | None = None
     custom_state: Mapping[str, Any] = field(
-        default_factory=lambda: MappingProxyType({CUSTOM_STATE_PASSED_PLAYERS: ()})
+        default_factory=lambda: freeze_custom_state({CUSTOM_STATE_PASSED_PLAYERS: ()})
     )
 
 
@@ -153,7 +153,7 @@ class FakeGameEngine:
             active_player_id=self._active_player_id,
             winner_id=self._winner_id,
             last_action=self._last_action,
-            custom_state=MappingProxyType(
+            custom_state=freeze_custom_state(
                 {
                     CUSTOM_STATE_PASSED_PLAYERS: tuple(
                         p.player_id for p in self._players if p.player_id in self._passed
