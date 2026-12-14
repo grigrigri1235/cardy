@@ -7,6 +7,7 @@ from typing import Any
 from cardy.contracts.engine import EngineResult, GamePhase, PlayCardAction
 from cardy.networking.serializer import serialize_game_over, serialize_state_for_player
 from cardy.ui.table_screen import (
+    format_card_label,
     extract_hand_card_ids,
     format_error_notice,
     format_game_over_notice,
@@ -345,3 +346,28 @@ def test_integration_with_real_serializer_and_fake_game_state() -> None:
     notice = format_game_over_notice(game_over_payload, local_player_id="p1")
     assert "YOU WIN! (Alice (p1))" in notice
     assert "Reason: empty_hand" in notice
+
+
+def test_format_card_label_rank_suit_and_fallbacks() -> None:
+    assert format_card_label({"card_id": "c1", "rank": "10", "suit": "spades"}) == "10S"
+    assert format_card_label({"card_id": "c2", "rank": "A", "suit": "hearts"}) == "AH"
+    assert format_card_label({"card_id": "card-001"}) == "card-001"
+    assert format_card_label({"card_id": "c3", "rank": "K"}) == "c3"
+    assert format_card_label({"card_id": "c4", "rank": 5, "suit": "clubs"}) == "c4"
+
+
+def test_format_table_screen_uses_rank_suit_labels_in_hand_and_top_card() -> None:
+    payload = _sample_state_payload(hand_ids=["c1", "c2"])
+    payload["you"]["hand"] = [
+        {"card_id": "c1", "rank": "10", "suit": "spades"},
+        {"card_id": "c2", "rank": "Q", "suit": "diamonds"},
+    ]
+    payload["table"]["top_card"] = {"card_id": "c9", "rank": "3", "suit": "clubs"}
+
+    rendered = format_table_screen(payload)
+
+    assert "  1. 10S" in rendered
+    assert "  2. QD" in rendered
+    assert "Top Card: 3C" in rendered
+    assert resolve_card_selection("2", extract_hand_card_ids(payload)) == "c2"
+    assert resolve_card_selection("c1", extract_hand_card_ids(payload)) == "c1"
