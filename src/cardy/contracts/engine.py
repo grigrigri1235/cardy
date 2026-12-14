@@ -41,6 +41,17 @@ def _deep_freeze(value: Any) -> Any:
         return MappingProxyType({k: _deep_freeze(v) for k, v in value.items()})
     if isinstance(value, (list, tuple)):
         return tuple(_deep_freeze(v) for v in value)
+    if isinstance(value, (set, frozenset)):
+        try:
+            return frozenset(_deep_freeze(v) for v in value)
+        except TypeError as exc:
+            raise TypeError(f"cannot freeze set item: {exc}") from exc
+    try:
+        hash(value)
+    except TypeError:
+        raise TypeError(
+            f"cannot freeze unhashable mutable value of type {type(value).__name__}"
+        ) from None
     return value
 
 
@@ -48,7 +59,8 @@ def freeze_custom_state(mapping: Mapping[str, Any]) -> Mapping[str, Any]:
     """Return a deep-frozen, read-only copy of *mapping*.
 
     Mappings become ``MappingProxyType`` over a copy, lists and tuples become
-    tuples, recursively. States expose ``custom_state`` as such a mapping.
+    tuples, sets become frozensets, recursively. Other unhashable values
+    (e.g. ``bytearray``) raise ``TypeError``. States expose ``custom_state`` as such a mapping.
     """
     return _deep_freeze(mapping)
 
@@ -60,7 +72,7 @@ class GameAction:
     ``action_type`` is ``ACTION_PLAY`` or ``ACTION_PASS``. For play, ``payload``
     is ``{"card_ids": [str, ...]}`` (not empty, unique, non-empty strings).
     For pass, ``payload`` is ``{}``. The payload is deep-frozen on construction:
-    mappings become read-only proxies over a copy, lists become tuples.
+    mappings become read-only proxies over a copy, lists become tuples, sets become frozensets.
     """
 
     player_id: str
