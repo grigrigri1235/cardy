@@ -16,7 +16,7 @@ Cardy separates **game configuration**, **pure game rules**, **multiplayer netwo
 - **End-of-Game & Disconnect Handling:** Detects `empty_hand` (and optional `max_turns`) or `insufficient_players`, announces the winner cleanly, and handles mid-game disconnects without crashing the server.
 - **Cross-Platform Console UI:** Tested on Windows console and standard Python terminals with zero third-party runtime dependencies.
 
-*(Future course milestones expand this engine toward custom game parts such as dice/boards, mobile clients, and cloud-hosted sessions.)*
+*(Future course milestones expand this engine toward PC/Windows card games, starting with Taki and Poker.)*
 
 ---
 
