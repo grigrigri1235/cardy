@@ -96,7 +96,7 @@ def format_card_label(card: Any) -> str:
     return "(empty)"
 
 
-def _extract_hand_labels(state_payload: Mapping[str, Any]) -> list[str]:
+def extract_hand_labels(state_payload: Mapping[str, Any]) -> list[str]:
     """Labels for the hand cards, in the same order as ``extract_hand_card_ids``."""
     you = state_payload.get("you")
     if not isinstance(you, Mapping):
@@ -155,11 +155,34 @@ def format_last_action_line(
     return "Last Action: (none)"
 
 
+def is_ambiguous_card_label(
+    selection: str,
+    hand_labels: Sequence[str],
+) -> bool:
+    """Return True if *selection* matches the label of two or more hand cards."""
+    if not isinstance(selection, str) or not isinstance(hand_labels, Sequence):
+        return False
+    wanted = selection.strip().casefold()
+    if not wanted:
+        return False
+    matches = [
+        label
+        for label in hand_labels
+        if isinstance(label, str) and label.casefold() == wanted
+    ]
+    return len(matches) > 1
+
+
 def resolve_card_selection(
     selection: str,
     hand_card_ids: Sequence[str],
+    hand_labels: Sequence[str] | None = None,
 ) -> str | None:
-    """Resolve a 1-based index (e.g. ``"1"``) or exact ``card_id`` from *hand_card_ids*.
+    """Resolve a 1-based index, exact ``card_id`` or displayed label.
+
+    Labels (e.g. ``10S``) come from *hand_labels* (same order as
+    *hand_card_ids*) and match case-insensitively. A label shared by two or
+    more cards is ambiguous and resolves to ``None``.
 
     Returns the matching ``card_id`` or ``None`` if *selection* is invalid.
     """
@@ -183,6 +206,22 @@ def resolve_card_selection(
     for card_id in hand_card_ids:
         if isinstance(card_id, str) and cleaned == card_id:
             return card_id
+
+    if (
+        hand_labels is not None
+        and isinstance(hand_labels, Sequence)
+        and not isinstance(hand_labels, (str, bytes, bytearray))
+        and len(hand_labels) == len(hand_card_ids)
+    ):
+        wanted = cleaned.casefold()
+        matches = [
+            card_id
+            for card_id, label in zip(hand_card_ids, hand_labels)
+            if isinstance(label, str) and label.casefold() == wanted
+        ]
+        if len(matches) == 1:
+            candidate = matches[0]
+            return candidate if isinstance(candidate, str) else str(candidate)
 
     return None
 
@@ -307,7 +346,7 @@ def format_table_screen(
     if not hand_card_ids:
         hand_lines.append("  (empty hand)")
     else:
-        hand_labels = _extract_hand_labels(payload)
+        hand_labels = extract_hand_labels(payload)
         for idx, label in enumerate(hand_labels, start=1):
             hand_lines.append(f"  {idx}. {label}")
 
@@ -421,6 +460,8 @@ __all__ = [
     "format_card_label",
     "format_last_action_line",
     "extract_hand_card_ids",
+    "extract_hand_labels",
+    "is_ambiguous_card_label",
     "format_error_notice",
     "format_game_over_notice",
     "format_table_screen",

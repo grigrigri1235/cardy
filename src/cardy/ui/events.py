@@ -12,6 +12,8 @@ from cardy.networking.client import CardyClient, ClientError, ConnectionClosedEr
 from cardy.protocol.messages import MessageType, WireMessage
 from cardy.ui.table_screen import (
     extract_hand_card_ids,
+    extract_hand_labels,
+    is_ambiguous_card_label,
     format_error_notice,
     format_game_over_notice,
     is_local_players_turn,
@@ -239,11 +241,12 @@ class TableEventController:
             output_fn=self._output_fn,
         )
         hand_card_ids = extract_hand_card_ids(self._current_state)
+        hand_labels = extract_hand_labels(self._current_state)
 
         while True:
             if hand_card_ids:
                 prompt = (
-                    f"Select a card to play (1-{len(hand_card_ids)} or card_id), "
+                    f"Select a card to play (1-{len(hand_card_ids)}, label or card_id), "
                     "'pass', or 'q' to quit: "
                 )
             else:
@@ -295,13 +298,19 @@ class TableEventController:
 
             is_pass = cleaned.lower() == _PASS_COMMAND
             selected_card_id = (
-                None if is_pass else resolve_card_selection(raw_choice, hand_card_ids)
+                None if is_pass else resolve_card_selection(raw_choice, hand_card_ids, hand_labels)
             )
             if not is_pass and selected_card_id is None:
-                if hand_card_ids:
+                if is_ambiguous_card_label(cleaned, hand_labels):
+                    self._output_fn(
+                        f"Card label {cleaned!r} is ambiguous (more than one "
+                        "card in your hand has it). Use the card number "
+                        "or card_id instead."
+                    )
+                elif hand_card_ids:
                     self._output_fn(
                         f"Invalid card selection {cleaned!r}. "
-                        f"Enter 1-{len(hand_card_ids)}, a valid card_id, 'pass', "
+                        f"Enter 1-{len(hand_card_ids)}, a card label, a valid card_id, 'pass', "
                         "or 'q' to quit."
                     )
                 else:
