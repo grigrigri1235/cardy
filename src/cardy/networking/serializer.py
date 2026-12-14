@@ -54,7 +54,10 @@ def _passed_player_ids(state: GameStateProtocol) -> frozenset[str]:
     custom_state = getattr(state, "custom_state", None)
     if not isinstance(custom_state, Mapping):
         return frozenset()
-    return frozenset(custom_state.get(CUSTOM_STATE_PASSED_PLAYERS, ()))
+    raw = custom_state.get(CUSTOM_STATE_PASSED_PLAYERS)
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return frozenset()
+    return frozenset(item for item in raw if isinstance(item, str))
 
 
 def serialize_state_for_player(
