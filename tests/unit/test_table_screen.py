@@ -427,3 +427,51 @@ def test_passed_marker_shown_only_for_opponents_who_passed() -> None:
     assert "  - Carol (p3): 1 card(s)" in rendered
     assert "Carol (p3): 1 card(s) [PASSED]" not in rendered
     assert rendered.count("[PASSED]") == 1
+
+
+def test_last_action_line_joins_several_mixed_cards() -> None:
+    payload = _sample_state_payload()
+    payload["last_action"] = {
+        "player_id": "p3",
+        "username": "Carol",
+        "action_type": "play",
+        "cards": [
+            {"card_id": "c1", "rank": "9", "suit": "hearts"},
+            {"card_id": "blank-1"},
+            {"card_id": "c3", "rank": "9", "suit": "spades"},
+        ],
+    }
+
+    assert "Last Action: Carol played 9H, blank-1, 9S" in format_table_screen(payload)
+
+
+def test_hand_and_top_card_mix_blank_and_attribute_cards() -> None:
+    payload = _sample_state_payload(hand_ids=["c1", "card-002", "c3"])
+    payload["you"]["hand"] = [
+        {"card_id": "c1", "rank": "A", "suit": "spades"},
+        {"card_id": "card-002"},
+        {"card_id": "c3", "rank": "2", "suit": "clubs"},
+    ]
+    payload["table"]["top_card"] = {"card_id": "card-009"}
+
+    rendered = format_table_screen(payload)
+
+    assert "  1. AS" in rendered
+    assert "  2. card-002" in rendered
+    assert "  3. 2C" in rendered
+    assert "Top Card: card-009" in rendered
+    hand_ids = extract_hand_card_ids(payload)
+    assert resolve_card_selection("2", hand_ids) == "card-002"
+    assert resolve_card_selection("card-002", hand_ids) == "card-002"
+
+
+def test_passed_markers_for_several_opponents_leave_local_line_unmarked() -> None:
+    payload = _sample_state_payload(local_id="p3", active_player_id="p3")
+    payload["players"][0]["has_passed"] = True
+    payload["players"][1]["has_passed"] = True
+
+    rendered = format_table_screen(payload)
+
+    assert "Alice (p1): 2 card(s) [PASSED]" in rendered
+    assert "Bob (p2): 3 card(s) [PASSED]" in rendered
+    assert rendered.count("[PASSED]") == 2
