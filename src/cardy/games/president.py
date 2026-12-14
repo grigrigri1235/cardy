@@ -58,23 +58,24 @@ def validate_action(state: GameState, action: GameAction) -> None:
 
 
 def apply_action(state: GameState, action: GameAction) -> GameState:
-    """Play: move the card and record the holder. Pass: record it, then maybe reset."""
+    """Play: move the card and record the holder. Pass: record the player."""
     if action.action_type == ACTION_PLAY:
         moved = rules.move_cards_to_table(state, action.player_id, action.payload["card_ids"])
         return with_custom_state(moved, {CUSTOM_STATE_LAST_PLAY_PLAYER: action.player_id})
     passed = _passed(state) + (action.player_id,)
-    state = with_custom_state(state, {CUSTOM_STATE_PASSED_PLAYERS: passed})
-    return _reset_if_needed(state, action.player_id)
+    return with_custom_state(state, {CUSTOM_STATE_PASSED_PLAYERS: passed})
 
 
 def next_turn(state: GameState, action: GameAction) -> GameState:
     """Give the turn to the next player in seat order who has not passed.
 
-    After a sub-round reset ``apply_action`` has already put the leader in
-    ``active_player_id``, so the turn is left alone.
+    After a pass, the sub-round reset rule runs first. If it fires, the leader
+    gets the turn.
     """
-    if action.action_type == ACTION_PASS and not _passed(state):
-        return state
+    if action.action_type == ACTION_PASS:
+        reset = _reset_if_needed(state, action.player_id)
+        if reset is not state:
+            return reset
     nxt = _next_open(state, action.player_id)
     return replace(state, active_player_id=nxt)
 
