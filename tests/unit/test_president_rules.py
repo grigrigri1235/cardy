@@ -499,3 +499,77 @@ def test_card_with_no_rank_is_still_rejected_next_to_a_two() -> None:
     )
     with pytest.raises(InvalidCardError):
         act(state, play("p1", "blank"))
+
+
+# --- #83 ------------------------------------------------------------------------
+
+
+def test_two_clears_table_and_same_player_keeps_the_turn() -> None:
+    state = act(two_state("9"), play("p1", "a2"))
+    assert state.table.cards == ()
+    assert state.active_player_id == "p1"
+    assert state.turn_number == 1
+    assert [c.card_id for c in state.players[0].hand.cards] == ["a1"]
+
+
+def test_two_resets_passed_players_in_custom_state() -> None:
+    state = make_state(
+        players=[
+            ("p1", "A", [card("a1", "5"), card("a2", "2"), card("a3", "4")]),
+            ("p2", "B", hand3("b")),
+            ("p3", "C", hand3("c")),
+        ],
+    )
+    state = act(state, play("p1", "a1"))
+    state = act(state, passing("p2"))
+    assert passed(state) == ("p2",)
+    state = act(state, passing("p3"))
+    # everyone else passed: reset, p1 leads again; play a new card and a 2 later
+    assert state.active_player_id == "p1"
+    state = act(state, play("p1", "a2"))
+    assert passed(state) == ()
+    assert state.active_player_id == "p1"
+
+
+def test_two_after_partial_passes_clears_passed_and_new_sub_round_starts() -> None:
+    state = make_state(
+        players=[
+            ("p1", "A", [card("a1", "5"), card("a2", "9"), card("a3", "4")]),
+            ("p2", "B", [card("b1", "J"), card("b2", "2"), card("b3", "4")]),
+            ("p3", "C", hand3("c")),
+            ("p4", "D", hand3("d")),
+        ],
+    )
+    state = act(state, play("p1", "a1"))
+    state = act(state, play("p2", "b1"))
+    state = act(state, passing("p3"))
+    assert passed(state) == ("p3",)
+    state = act(state, passing("p4"))
+    state = act(state, passing("p1"))
+    assert state.active_player_id == "p2"
+    assert state.table.cards == ()
+    # new sub-round, p2 leads with the 2 and keeps the turn
+    state = act(state, play("p2", "b2"))
+    assert state.active_player_id == "p2"
+    assert passed(state) == ()
+    assert state.table.cards == ()
+
+
+def test_player_after_a_two_can_play_any_card_next_turn() -> None:
+    state = make_state(
+        players=[
+            ("p1", "A", [card("a2", "2"), card("a1", "5"), card("a3", "6")]),
+            ("p2", "B", hand3("b")),
+        ],
+        table=[card("t", "A")],
+    )
+    state = act(state, play("p1", "a2"))
+    state = act(state, play("p1", "a1"))
+    assert state.table.top_card.card_id == "a1"
+    assert state.active_player_id == "p2"
+
+
+def test_pass_right_after_a_two_is_rejected_table_is_empty() -> None:
+    state = act(two_state("A"), play("p1", "a2"))
+    with pytest.raises(InvalidActionError):
+        act(state, passing("p1"))
