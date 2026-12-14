@@ -1444,3 +1444,48 @@ def test_playing_a_rank_suit_card_by_index_sends_its_card_id() -> None:
     assert any("  1. 10S" in line and "  2. QH" in line for line in outputs)
     assert client.sent_cards == ["c2"]
     assert client.pass_count == 0
+
+
+def _labeled_turn(cards: list[tuple[str, str, str]]) -> dict[str, Any]:
+    payload = _make_state_payload(hand_ids=[c[0] for c in cards])
+    payload["you"]["hand"] = [
+        {"card_id": cid, "rank": rank, "suit": suit} for cid, rank, suit in cards
+    ]
+    return payload
+
+
+def _run_labeled(responses: list[str], cards: list[tuple[str, str, str]]):
+    game_over = {
+        "phase": "FINISHED",
+        "reason": "empty_hand",
+        "winner_id": "player-1",
+        "winner_username": "Alice",
+    }
+    client = _ScriptedTimeoutClient(
+        player_id="player-1",
+        steps=[(WireMessage(MessageType.GAME_OVER, game_over), True)],
+    )
+    input_fn, outputs, _ = _make_scripted_io(responses)
+    run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=_labeled_turn(cards),
+        receive_timeout=0.05,
+    )
+    return client, outputs
+
+
+def test_local_turn_accepts_displayed_card_label() -> None:
+    client, _ = _run_labeled(
+        ["10s"], [("c-1", "10", "spades"), ("c-2", "K", "hearts")]
+    )
+    assert client.sent_cards == ["c-1"]
+
+
+def test_local_turn_rejects_ambiguous_label_then_accepts_index() -> None:
+    client, outputs = _run_labeled(
+        ["10S", "2"], [("c-1", "10", "spades"), ("c-2", "10", "spades")]
+    )
+    assert client.sent_cards == ["c-2"]
+    assert len([line for line in outputs if "ambiguous" in line]) == 1

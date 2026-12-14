@@ -9,6 +9,8 @@ from cardy.networking.serializer import serialize_game_over, serialize_state_for
 from cardy.ui.table_screen import (
     format_card_label,
     extract_hand_card_ids,
+    extract_hand_labels,
+    is_ambiguous_card_label,
     format_error_notice,
     format_game_over_notice,
     format_table_screen,
@@ -475,3 +477,37 @@ def test_passed_markers_for_several_opponents_leave_local_line_unmarked() -> Non
     assert "Alice (p1): 2 card(s) [PASSED]" in rendered
     assert "Bob (p2): 3 card(s) [PASSED]" in rendered
     assert rendered.count("[PASSED]") == 2
+
+
+def test_resolve_card_selection_accepts_label_case_insensitively() -> None:
+    hand = [
+        {"card_id": "c-1", "rank": "10", "suit": "spades"},
+        {"card_id": "c-2", "rank": "K", "suit": "hearts"},
+    ]
+    payload = {"you": {"hand": hand}}
+    ids = extract_hand_card_ids(payload)
+    labels = extract_hand_labels(payload)
+    assert labels == ["10S", "KH"]
+
+    assert resolve_card_selection("10S", ids, labels) == "c-1"
+    assert resolve_card_selection(" 10s ", ids, labels) == "c-1"
+    assert resolve_card_selection("kh", ids, labels) == "c-2"
+    assert resolve_card_selection("QH", ids, labels) is None
+    # Index and card_id still work with labels supplied
+    assert resolve_card_selection("2", ids, labels) == "c-2"
+    assert resolve_card_selection("c-1", ids, labels) == "c-1"
+    # Without labels, a label is not accepted
+    assert resolve_card_selection("10S", ids) is None
+
+
+def test_resolve_card_selection_rejects_ambiguous_label_but_index_works() -> None:
+    ids = ["c-1", "c-2", "c-3"]
+    labels = ["10S", "10S", "KH"]
+
+    assert resolve_card_selection("10s", ids, labels) is None
+    assert is_ambiguous_card_label("10s", labels) is True
+    assert is_ambiguous_card_label("KH", labels) is False
+    assert is_ambiguous_card_label("QH", labels) is False
+    assert resolve_card_selection("2", ids, labels) == "c-2"
+    assert resolve_card_selection("c-1", ids, labels) == "c-1"
+    assert resolve_card_selection("kh", ids, labels) == "c-3"
