@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import EngineResult, GamePhase, PlayCardAction
+from cardy.contracts.engine import EngineResult, GameAction, GamePhase, PlayCardAction
 from cardy.contracts.errors import InvalidCardError
 from cardy.networking.shutdown import ShutdownMode
 from cardy.ui.app import ConsoleAppResult, run_app
@@ -354,8 +354,12 @@ class _RejectOnceEngine(FakeGameEngine):
         )
         self._rejected_once = False
 
-    def handle_action(self, action: PlayCardAction) -> EngineResult:
-        if not self._rejected_once and action.card_id == "h1":
+    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
+        if isinstance(action, PlayCardAction):
+            played_ids = [action.card_id]
+        else:
+            played_ids = list(action.payload.get("card_ids", ()))
+        if not self._rejected_once and "h1" in played_ids:
             self._rejected_once = True
             raise InvalidCardError("Rule blocked card 'h1' on opening move.")
         return super().handle_action(action)
@@ -806,4 +810,167 @@ def test_app_active_player_at_prompt_receives_forfeit_game_over_when_opponent_dr
     assert sum("================== GAME OVER ==================" in line for line in host_outputs) == 1
     assert any("YOU WIN! (Alice (player-1))" in line for line in host_outputs)
     assert not any("Disconnected from server." in line for line in host_outputs)
+    assert _wait_until(lambda: len(_active_cardy_threads()) == 0)
+
+
+def test_app_president_style_pass_flow_shows_labels_passed_markers_and_reset(
+    tmp_path: Path,
+) -> None:
+    cfg_path = _write_config(
+        tmp_path, min_players=3, max_players=3, initial_hand_size=2
+    )
+    card_attributes = {
+        "h1": {"rank": "10", "suit": "spades"},
+        "h2": {"rank": "Q", "suit": "hearts"},
+        "j1": {"rank": "3", "suit": "clubs"},
+        "j2": {"rank": "4", "suit": "clubs"},
+        "k1": {"rank": "5", "suit": "diamonds"},
+        "k2": {"rank": "6", "suit": "diamonds"},
+    }
+
+    port_ready = threading.Event()
+    bob_in_lobby = threading.Event()
+    carol_in_lobby = threading.Event()
+    bound_port: dict[str, int] = {}
+
+    outputs: dict[str, list[str]] = {"alice": [], "bob": [], "carol": []}
+    prompts: dict[str, list[str]] = {"alice": [], "bob": [], "carol": []}
+    results: dict[str, ConsoleAppResult] = {}
+    errors: list[BaseException] = []
+
+    host_responses = iter(
+        ["1", str(cfg_path), "Alice", "127.0.0.1", "0", "start", "1", "1"]
+    )
+
+    def _host_input(prompt: str = "") -> str:
+        prompts["alice"].append(prompt)
+        if prompt.startswith("Lobby command"):
+            assert carol_in_lobby.wait(timeout=5.0), "Timed out waiting for Carol"
+        try:
+            return next(host_responses)
+        except StopIteration as exc:
+            raise AssertionError(f"Unexpected extra host prompt {prompt!r}") from exc
+
+    def _host_output(text: str = "") -> None:
+        line = str(text)
+        outputs["alice"].append(line)
+        parsed_port = _parse_join_port(line)
+        if parsed_port is not None:
+            bound_port["port"] = parsed_port
+        if "Alice (player-1) [HOST] (you)" in line and "port" in bound_port:
+            port_ready.set()
+
+    def _make_joiner_input(name: str) -> Any:
+        def _join_input(prompt: str = "") -> str:
+            prompts[name.lower()].append(prompt)
+            idx = len(prompts[name.lower()])
+            if idx == 1:
+                return "2"
+            if idx == 2:
+                return "127.0.0.1"
+            if idx == 3:
+                return str(bound_port["port"])
+            if idx == 4:
+                return name
+            if idx == 5:
+                assert prompt.startswith("Select a card to play"), prompt
+                assert "'pass'" in prompt
+                return "pass"
+            raise AssertionError(f"Unexpected {name} prompt #{idx} {prompt!r}")
+
+        return _join_input
+
+    def _make_joiner_output(name: str, ready: threading.Event) -> Any:
+        def _join_output(text: str = "") -> None:
+            line = str(text)
+            outputs[name.lower()].append(line)
+            if f"{name} (" in line and "Waiting for host to start..." in line:
+                ready.set()
+
+        return _join_output
+
+    def _run_host() -> None:
+        try:
+            results["alice"] = run_app(
+                engine_factory=lambda cfg: FakeGameEngine(
+                    config=cfg,
+                    hands={
+                        "player-1": ["h1", "h2"],
+                        "player-2": ["j1", "j2"],
+                        "player-3": ["k1", "k2"],
+                    },
+                    card_attributes=card_attributes,
+                ),
+                shutdown_mode=ShutdownMode.CLOSE,
+                socket_timeout=0.05,
+                poll_timeout=0.05,
+                receive_timeout=0.1,
+                input_fn=_host_input,
+                output_fn=_host_output,
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    def _run_joiner(name: str, wait_for: threading.Event, ready: threading.Event) -> None:
+        try:
+            assert wait_for.wait(timeout=5.0), f"{name} timed out waiting to join"
+            results[name.lower()] = run_app(
+                socket_timeout=0.05,
+                poll_timeout=0.05,
+                receive_timeout=0.1,
+                input_fn=_make_joiner_input(name),
+                output_fn=_make_joiner_output(name, ready),
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=_run_host, name="ui-e2e-pass-alice"),
+        threading.Thread(
+            target=_run_joiner,
+            args=("Bob", port_ready, bob_in_lobby),
+            name="ui-e2e-pass-bob",
+        ),
+        threading.Thread(
+            target=_run_joiner,
+            args=("Carol", bob_in_lobby, carol_in_lobby),
+            name="ui-e2e-pass-carol",
+        ),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15.0)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors == []
+
+    alice_text = "\n".join(outputs["alice"])
+    bob_text = "\n".join(outputs["bob"])
+    carol_text = "\n".join(outputs["carol"])
+
+    # Rank/suit labels in the hand and in the Last Action line.
+    assert "  1. 10S" in alice_text
+    assert "  2. QH" in alice_text
+    assert "Last Action: Alice played 10S" in bob_text
+    assert "Top Card: 10S" in bob_text
+
+    # Bob passes: Alice and Carol see the line and the marker.
+    for text in (alice_text, carol_text):
+        assert "Last Action: Bob passed" in text
+        assert "[PASSED]" in text
+    assert "Bob (player-2): 2 card(s) [PASSED]" in carol_text
+
+    # Carol passes: the sub-round resets and Alice leads on a clean table.
+    assert "Last Action: Carol passed" in alice_text
+    reset_idx = alice_text.rindex("Last Action: Carol passed")
+    assert "[PASSED]" not in alice_text[reset_idx:]
+    assert "Table Pile: 0 card(s)" in alice_text[reset_idx:]
+
+    assert results["alice"].game_over is not None
+    assert results["alice"].game_over["winner_username"] == "Alice"
+    assert results["bob"].game_over == results["alice"].game_over
+    assert results["carol"].game_over == results["alice"].game_over
+    assert len(prompts["bob"]) == 5
+    assert len(prompts["carol"]) == 5
     assert _wait_until(lambda: len(_active_cardy_threads()) == 0)
