@@ -207,9 +207,9 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
 
             assert lobby.phase is GamePhase.PLAYING
             expected_players_init = [
-                {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True},
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 1, "is_active": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True, "has_passed": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": False, "has_passed": False},
+                {"player_id": "player-3", "username": "Carol", "card_count": 1, "is_active": False, "has_passed": False},
             ]
             for payload in (st_a, st_b, st_c):
                 assert payload["phase"] == "PLAYING"
@@ -223,6 +223,7 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
                         "username",
                         "card_count",
                         "is_active",
+                        "has_passed",
                     }
 
             assert st_a["you"] == {
@@ -291,9 +292,9 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             s2_c = _recv_until_type(carol, MessageType.STATE_UPDATE).payload
 
             expected_players_turn2 = [
-                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": False},
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True},
-                {"player_id": "player-3", "username": "Carol", "card_count": 1, "is_active": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": False, "has_passed": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
+                {"player_id": "player-3", "username": "Carol", "card_count": 1, "is_active": False, "has_passed": False},
             ]
             for payload in (s2_a, s2_b, s2_c):
                 assert payload["active_player_id"] == "player-2"

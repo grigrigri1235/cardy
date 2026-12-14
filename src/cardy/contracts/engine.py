@@ -5,10 +5,11 @@ Strictly defines interface contracts without any Core Engine implementation logi
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol, runtime_checkable
+from types import MappingProxyType
+from typing import Any, Protocol, runtime_checkable
 
 
 class GamePhase(str, Enum):
@@ -25,6 +26,49 @@ class PlayCardAction:
 
     player_id: str
     card_id: str
+
+
+ACTION_PLAY = "play"
+ACTION_PASS = "pass"
+
+# Proposal: key of ``custom_state`` holding a sequence of passed player ids.
+# This is the public sub-round state contract; to be agreed with other teams.
+CUSTOM_STATE_PASSED_PLAYERS = "passed_player_ids"
+
+
+def _deep_freeze(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _deep_freeze(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_deep_freeze(v) for v in value)
+    return value
+
+
+def freeze_custom_state(mapping: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return a deep-frozen, read-only copy of *mapping*.
+
+    Mappings become ``MappingProxyType`` over a copy, lists and tuples become
+    tuples, recursively. States expose ``custom_state`` as such a mapping.
+    """
+    return _deep_freeze(mapping)
+
+
+@dataclass(frozen=True, slots=True)
+class GameAction:
+    """Unified action issued by a player.
+
+    ``action_type`` is ``ACTION_PLAY`` or ``ACTION_PASS``. For play, ``payload``
+    is ``{"card_ids": [str, ...]}`` (not empty, unique, non-empty strings).
+    For pass, ``payload`` is ``{}``. The payload is deep-frozen on construction:
+    mappings become read-only proxies over a copy, lists become tuples.
+    """
+
+    player_id: str
+    action_type: str
+    payload: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "payload", freeze_custom_state(self.payload))
 
 
 @runtime_checkable
@@ -76,7 +120,17 @@ class TableProtocol(Protocol):
 
 @runtime_checkable
 class GameStateProtocol(Protocol):
-    """Read-only snapshot contract of game state returned by an engine."""
+    """Read-only snapshot contract of game state returned by an engine.
+
+    A state may also provide two optional attributes, read with ``getattr``
+    and deliberately not part of this protocol:
+
+    - ``last_action``: ``LastAction | None``.
+    - ``custom_state``: a read-only mapping (for example
+      ``types.MappingProxyType``) with public sub-round data. Producers must
+      not expose a mutable mapping; ``freeze_custom_state`` builds one. ``CUSTOM_STATE_PASSED_PLAYERS`` names the
+      key holding passed player ids.
+    """
 
     @property
     def phase(self) -> GamePhase: ...
@@ -95,6 +149,19 @@ class GameStateProtocol(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class LastAction:
+    """Public record of the most recent action, for ``last_action`` in a state.
+
+    ``cards`` holds the played cards (empty for a pass).
+    """
+
+    player_id: str
+    username: str
+    action_type: str
+    cards: tuple[CardProtocol, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class EngineResult:
     """Outcome returned by engine state transitions."""
 
@@ -110,7 +177,7 @@ class GameEngineProtocol(Protocol):
 
     def start_game(self, players: Sequence[tuple[str, str]]) -> GameStateProtocol: ...
 
-    def handle_action(self, action: PlayCardAction) -> EngineResult: ...
+    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult: ...
 
     def remove_player(self, player_id: str) -> EngineResult: ...
 
@@ -118,12 +185,17 @@ class GameEngineProtocol(Protocol):
 
 
 __all__ = [
+    "ACTION_PASS",
+    "ACTION_PLAY",
+    "CUSTOM_STATE_PASSED_PLAYERS",
     "CardProtocol",
     "EngineResult",
+    "GameAction",
     "GameEngineProtocol",
     "GamePhase",
     "GameStateProtocol",
     "HandProtocol",
+    "LastAction",
     "PlayCardAction",
     "PlayerProtocol",
     "TableProtocol",
