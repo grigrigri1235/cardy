@@ -601,3 +601,75 @@ def test_two_as_final_card_wins_when_it_clears_the_table_too() -> None:
     assert new.end_reason == "empty_hand"
     assert new.table.cards == ()
     assert new.turn_number == 1
+
+
+# --- #85: special card 2 scenarios -----------------------------------------------
+
+
+def test_scenario_two_over_ace_then_same_player_leads_again() -> None:
+    state = make_state(
+        players=[
+            ("p1", "A", [card("a1", "A"), card("a2", "5")]),
+            ("p2", "B", [card("b2", "2"), card("b1", "K"), card("b3", "3")]),
+        ],
+    )
+    state = act(state, play("p1", "a1"))
+    assert state.table.top_card.card_id == "a1"
+    state = act(state, play("p2", "b2"))
+    assert state.table.cards == ()
+    assert state.active_player_id == "p2"
+    state = act(state, play("p2", "b3"))
+    assert state.table.top_card.card_id == "b3"
+    assert state.active_player_id == "p1"
+
+
+def test_scenario_two_over_empty_table_leaves_table_empty() -> None:
+    state = make_state(
+        players=[
+            ("p1", "A", [card("a2", "2"), card("a1", "5")]),
+            ("p2", "B", hand3("b")),
+        ],
+    )
+    new = act(state, play("p1", "a2"))
+    assert new.table.cards == ()
+    assert new.active_player_id == "p1"
+    assert new.turn_number == 1
+    assert passed(new) == ()
+
+
+def test_scenario_two_after_partial_passes_forgives_the_passers() -> None:
+    state = make_state(
+        players=[
+            ("p1", "A", [card("a1", "5"), card("a2", "7")]),
+            ("p2", "B", [card("b1", "9"), card("b2", "10")]),
+            ("p3", "C", [card("c2", "2"), card("c1", "J"), card("c3", "4")]),
+        ],
+    )
+    state = act(state, play("p1", "a1"))
+    state = act(state, passing("p2"))
+    assert passed(state) == ("p2",)
+    state = act(state, play("p3", "c2"))
+    assert passed(state) == ()
+    assert state.table.cards == ()
+    assert state.active_player_id == "p3"
+    state = act(state, play("p3", "c3"))
+    # p2 passed earlier but is back in, so p1 is next in seat order.
+    assert state.active_player_id == "p1"
+    state = act(state, passing("p1"))
+    assert state.active_player_id == "p2"
+
+
+def test_scenario_two_as_winning_final_card_over_a_king() -> None:
+    state = make_state(
+        players=[
+            ("p1", "A", [card("a1", "K"), card("a2", "5")]),
+            ("p2", "B", [card("b2", "2")]),
+            ("p3", "C", hand3("c")),
+        ],
+    )
+    state = act(state, play("p1", "a1"))
+    state = act(state, play("p2", "b2"))
+    assert state.winner_id == "p2"
+    assert state.end_reason == "empty_hand"
+    assert state.phase is GamePhase.FINISHED
+    assert state.active_player_id is None
