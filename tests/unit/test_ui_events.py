@@ -1418,3 +1418,29 @@ def test_pass_send_failure_reports_and_reprompts() -> None:
     assert any("boom" in line for line in outputs)
     assert len(prompts) == 2
     assert result.quit_requested is True
+
+
+def test_playing_a_rank_suit_card_by_index_sends_its_card_id() -> None:
+    state = _make_state_payload(active_player_id="player-1", hand_ids=["c1", "c2"])
+    state["you"]["hand"] = [
+        {"card_id": "c1", "rank": "10", "suit": "spades"},
+        {"card_id": "c2", "rank": "Q", "suit": "hearts"},
+    ]
+    nxt = _make_state_payload(active_player_id="player-2", hand_ids=["c1"])
+    client = _FakeTableClient(
+        player_id="player-1",
+        incoming=[WireMessage(MessageType.STATE_UPDATE, nxt)],
+    )
+    input_fn, outputs, _prompts = _make_scripted_io(["2"])
+
+    run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=state,
+        receive_timeout=0.05,
+    )
+
+    assert any("  1. 10S" in line and "  2. QH" in line for line in outputs)
+    assert client.sent_cards == ["c2"]
+    assert client.pass_count == 0
