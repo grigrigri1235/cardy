@@ -180,3 +180,52 @@ def test_client_supplied_player_id_is_ignored() -> None:
         for st in _states(alice, bob, carol):
             assert st["last_action"]["player_id"] == "player-1"
 
+
+def test_all_clients_receive_identical_last_action() -> None:
+    with _started_game() as (alice, bob, carol):
+        alice.send_play(["a1", "a2"])
+        states = _states(alice, bob, carol)
+        expected = {
+            "player_id": "player-1",
+            "username": "Alice",
+            "action_type": "play",
+            "cards": [{"card_id": "a1"}, {"card_id": "a2"}],
+        }
+        for st in states:
+            assert st["last_action"] == expected
+
+        bob.send_pass()
+        states = _states(alice, bob, carol)
+        expected_pass = {
+            "player_id": "player-2",
+            "username": "Bob",
+            "action_type": "pass",
+            "cards": [],
+        }
+        for st in states:
+            assert st["last_action"] == expected_pass
+
+
+def test_has_passed_appears_and_resets_when_sub_round_clears() -> None:
+    with _started_game() as (alice, bob, carol):
+        alice.send_play(["a1"])
+        _states(alice, bob, carol)
+
+        bob.send_pass()
+        for st in _states(alice, bob, carol):
+            assert _passed(st) == {"player-1": False, "player-2": True, "player-3": False}
+
+        # Carol passes too: only Alice remains, the table clears and flags reset.
+        carol.send_pass()
+        for st in _states(alice, bob, carol):
+            assert _passed(st) == {"player-1": False, "player-2": False, "player-3": False}
+            assert st["table"]["count"] == 0
+            assert st["active_player_id"] == "player-1"
+            assert st["last_action"]["action_type"] == "pass"
+            assert st["last_action"]["player_id"] == "player-3"
+
+        # Alice may now lead on the cleared table.
+        alice.send_play(["a2"])
+        for st in _states(alice, bob, carol):
+            assert st["last_action"]["action_type"] == "play"
+            assert not any(_passed(st).values())
