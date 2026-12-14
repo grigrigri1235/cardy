@@ -115,3 +115,20 @@ def test_freeze_custom_state_is_read_only_deep_copy() -> None:
     with pytest.raises(TypeError):
         frozen["x"] = 1  # type: ignore[index]
     assert "freeze_custom_state" in contracts.__all__
+
+
+def test_freeze_sets_and_gameaction_payload() -> None:
+    raw = {"passed": {"p1"}, "nested": [{"s": {1, 2}}]}
+    frozen = contracts.freeze_custom_state(raw)
+    raw["passed"].add("p2")
+    assert frozen["passed"] == frozenset({"p1"})
+    assert isinstance(frozen["nested"][0]["s"], frozenset)
+    action = GameAction("p1", "play", {"card_ids": {"c1"}})
+    assert isinstance(action.payload["card_ids"], frozenset)
+
+
+def test_freeze_rejects_unhashable_mutable_values() -> None:
+    with pytest.raises(TypeError, match="bytearray"):
+        contracts.freeze_custom_state({"b": bytearray(b"x")})
+    with pytest.raises(TypeError):
+        contracts.freeze_custom_state({"s": {1}, "o": [bytearray()]})
