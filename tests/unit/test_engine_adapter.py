@@ -16,6 +16,9 @@ import pytest
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
+    ACTION_PASS,
+    ACTION_PLAY,
+    GameAction,
     EngineResult,
     GameEngineProtocol,
     GamePhase,
@@ -263,6 +266,44 @@ def test_failed_start_keeps_previous_state(fakes: FakeEngineFunctions) -> None:
 
 
 # --- handle_action -----------------------------------------------------------
+
+
+def test_game_action_play_with_one_card_calls_play_card(
+    fakes: FakeEngineFunctions,
+) -> None:
+    engine = make_engine(_config())
+    started = engine.start_game(ROUND_ONE)
+    player_id, card_id = _active_card(started)
+
+    result = engine.handle_action(
+        GameAction(player_id, ACTION_PLAY, {"card_ids": [card_id]})
+    )
+
+    assert fakes.calls[-1] == ("play_card", started, player_id, card_id)
+    assert engine.get_state() is result.state
+
+
+@pytest.mark.parametrize(
+    "action_type,payload",
+    [
+        (ACTION_PLAY, {"card_ids": ["card-001", "card-002"]}),
+        (ACTION_PASS, {}),
+        ("shuffle", {}),
+    ],
+)
+def test_game_action_unsupported_raises_invalid_action_and_keeps_state(
+    fakes: FakeEngineFunctions, action_type: str, payload: dict[str, Any]
+) -> None:
+    engine = make_engine(_config())
+    started = engine.start_game(ROUND_ONE)
+    player_id, _ = _active_card(started)
+    calls_before = len(fakes.calls)
+
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(GameAction(player_id, action_type, payload))
+
+    assert engine.get_state() is started
+    assert len(fakes.calls) == calls_before
 
 
 def test_handle_action_passes_action_to_play_card_and_stores_new_state(

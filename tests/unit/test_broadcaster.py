@@ -297,9 +297,9 @@ def test_start_game_and_valid_play_card_broadcast_individualized_states() -> Non
                 ],
             }
             assert s1["players"] == [
-                {"player_id": "player-1", "username": "Alice", "card_count": 3, "is_active": True},
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 3, "is_active": True, "has_passed": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": False, "has_passed": False},
+                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
             ]
 
             assert s2["you"] == {
@@ -338,9 +338,9 @@ def test_start_game_and_valid_play_card_broadcast_individualized_states() -> Non
                     "count": 1,
                 }
                 assert u["players"] == [
-                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": False},
-                    {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True},
-                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False},
+                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": False, "has_passed": False},
+                    {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
+                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
                 ]
 
             assert u1["you"]["hand"] == [{"card_id": "alice-1"}, {"card_id": "alice-3"}]
