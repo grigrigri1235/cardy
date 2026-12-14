@@ -8,7 +8,10 @@ from typing import Any
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
+    ACTION_PASS,
+    ACTION_PLAY,
     EngineResult,
+    GameAction,
     GamePhase,
     PlayCardAction,
 )
@@ -115,6 +118,7 @@ class FakeGameEngine:
         self._table: FakeTable = FakeTable()
         self._active_player_id: str | None = None
         self._winner_id: str | None = None
+        self._passed: set[str] = set()
 
     def _snapshot(self) -> FakeGameState:
         # Snapshot hands & table so previously returned states remain stable
@@ -174,12 +178,13 @@ class FakeGameEngine:
         self._phase = GamePhase.PLAYING
         self._active_player_id = self._players[0].player_id
         self._winner_id = None
+        self._passed = set()
         return self._snapshot()
 
-    def handle_action(self, action: PlayCardAction) -> EngineResult:
+    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
         if self._phase != GamePhase.PLAYING:
             raise InvalidActionError(
-                f"Cannot play card while game is in phase {self._phase.value}."
+                f"Cannot act while game is in phase {self._phase.value}."
             )
 
         player_idx: int | None = None
@@ -196,9 +201,26 @@ class FakeGameEngine:
                 f"It is '{self._active_player_id}'s turn, not '{action.player_id}'s."
             )
 
+        if isinstance(action, PlayCardAction):
+            return self._play(player_idx, [action.card_id])
+
+        if action.action_type == ACTION_PLAY:
+            card_ids = list(action.payload.get("card_ids", ()))
+            if not card_ids:
+                raise InvalidActionError("Play requires at least one card id.")
+            return self._play(player_idx, card_ids)
+        if action.action_type == ACTION_PASS:
+            return self._pass(player_idx)
+        raise InvalidActionError(f"Unknown action type '{action.action_type}'.")
+
+    def _play(self, player_idx: int, card_ids: Sequence[str]) -> EngineResult:
         player = self._players[player_idx]
-        played_card = player.hand.remove(action.card_id)
-        self._table.push(played_card)
+        owned = {card.card_id for card in player.hand.cards}
+        for card_id in card_ids:
+            if card_id not in owned:
+                raise InvalidCardError(f"Card '{card_id}' is not in player's hand.")
+        for card_id in card_ids:
+            self._table.push(player.hand.remove(card_id))
 
         if len(player.hand) == 0:
             self._phase = GamePhase.FINISHED
@@ -211,14 +233,41 @@ class FakeGameEngine:
                 reason="empty_hand",
             )
 
-        next_idx = (player_idx + 1) % len(self._players)
-        self._active_player_id = self._players[next_idx].player_id
+        self._active_player_id = self._next_unpassed_id(player_idx)
         return EngineResult(
             state=self._snapshot(),
             game_over=False,
             winner_id=None,
             reason=None,
         )
+
+    def _pass(self, player_idx: int) -> EngineResult:
+        if self._table.top_card is None:
+            raise InvalidActionError("Cannot pass on an empty table.")
+        self._passed.add(self._players[player_idx].player_id)
+
+        remaining = [p for p in self._players if p.player_id not in self._passed]
+        if len(remaining) <= 1:
+            # Every other active player has passed: the last player to play leads.
+            self._table = FakeTable()
+            self._passed = set()
+            self._active_player_id = remaining[0].player_id if remaining else None
+        else:
+            self._active_player_id = self._next_unpassed_id(player_idx)
+        return EngineResult(
+            state=self._snapshot(),
+            game_over=False,
+            winner_id=None,
+            reason=None,
+        )
+
+    def _next_unpassed_id(self, from_idx: int) -> str:
+        count = len(self._players)
+        for step in range(1, count + 1):
+            candidate = self._players[(from_idx + step) % count]
+            if candidate.player_id not in self._passed:
+                return candidate.player_id
+        return self._players[from_idx].player_id
 
     def remove_player(self, player_id: str) -> EngineResult:
         removed_idx: int | None = None
