@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from cardy.contracts.errors import InvalidConfigError
@@ -19,6 +21,19 @@ _REQUIRED_INT_FIELDS = (
 
 _END_CONDITIONS = ("empty_hand",)
 
+HOOK_NAMES = (
+    "validate_action",
+    "apply_action",
+    "next_turn",
+    "check_end",
+    "on_player_removed",
+)
+
+_HOOK_PATH_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+    r":[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$"
+)
+
 _KNOWN_FIELDS = frozenset(
     (
         *_REQUIRED_INT_FIELDS,
@@ -26,6 +41,8 @@ _KNOWN_FIELDS = frozenset(
         "end_condition",
         "max_turns",
         "shuffle_seed",
+        "deck",
+        "hooks",
     )
 )
 
@@ -40,6 +57,62 @@ def _validate_positive_int(value: Any, field_name: str) -> int:
             f"Config field '{field_name}' must be a positive integer, got {value}."
         )
     return value
+
+
+def _normalize_hooks(value: Any) -> Mapping[str, str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise InvalidConfigError(
+            f"Config field 'hooks' must be an object or null, got {type(value).__name__}."
+        )
+    hooks: dict[str, str] = {}
+    for name, path in value.items():
+        if not isinstance(name, str) or name not in HOOK_NAMES:
+            raise InvalidConfigError(
+                f"Unknown hook name {name!r} in 'hooks'; expected one of "
+                f"{', '.join(HOOK_NAMES)}."
+            )
+        if not isinstance(path, str) or not _HOOK_PATH_RE.match(path):
+            raise InvalidConfigError(
+                f"Hook '{name}' must be a 'module.path:callable' string, got {path!r}."
+            )
+        hooks[name] = path
+    return MappingProxyType(hooks)
+
+
+def _normalize_deck(value: Any) -> tuple[Mapping[str, str], ...] | None:
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise InvalidConfigError(
+            f"Config field 'deck' must be a list of card objects or null, got {type(value).__name__}."
+        )
+    if not value:
+        raise InvalidConfigError("Config field 'deck' must not be empty.")
+    cards: list[Mapping[str, str]] = []
+    for index, card in enumerate(value):
+        if not isinstance(card, Mapping):
+            raise InvalidConfigError(
+                f"Deck entry {index} must be an object, got {type(card).__name__}."
+            )
+        if not card:
+            raise InvalidConfigError(f"Deck entry {index} must not be empty.")
+        for key, attr in card.items():
+            if not isinstance(key, str) or not key.strip():
+                raise InvalidConfigError(
+                    f"Deck entry {index} has an invalid attribute name {key!r}."
+                )
+            if key == "card_id":
+                raise InvalidConfigError(
+                    f"Deck entry {index} must not define 'card_id'; ids are assigned by the engine."
+                )
+            if not isinstance(attr, str) or not attr.strip():
+                raise InvalidConfigError(
+                    f"Deck entry {index} attribute '{key}' must be a non-empty string, got {attr!r}."
+                )
+        cards.append(MappingProxyType(dict(card)))
+    return tuple(cards)
 
 
 def _validate_optional_int(value: Any, field_name: str) -> int | None:
@@ -61,6 +134,14 @@ class GameConfig:
     means no cap). ``shuffle_seed`` makes shuffling reproducible (``None``
     means a random shuffle); it is host-side only and must never be sent to
     clients.
+
+    ``deck`` optionally lists card definitions, e.g.
+    ``[{"rank": "10", "suit": "spades"}, ...]``. Each entry is a non-empty
+    object of non-empty string attributes (no ``card_id``). ``None`` means
+    blank cards. ``hooks`` optionally maps a hook name from ``HOOK_NAMES`` to
+    a ``"module.path:callable"`` string, e.g.
+    ``{"validate_action": "cardy.games.president:validate_action"}``.
+    Only the string syntax is checked here.
     """
 
     deck_size: int
@@ -71,6 +152,8 @@ class GameConfig:
     end_condition: str = "empty_hand"
     max_turns: int | None = None
     shuffle_seed: int | None = None
+    deck: tuple[Mapping[str, str], ...] | None = field(default=None, hash=False)
+    hooks: Mapping[str, str] | None = field(default=None, hash=False)
 
     def __post_init__(self) -> None:
         _validate_positive_int(self.deck_size, "deck_size")
@@ -122,6 +205,9 @@ class GameConfig:
 
         _validate_optional_int(self.shuffle_seed, "shuffle_seed")
 
+        object.__setattr__(self, "deck", _normalize_deck(self.deck))
+        object.__setattr__(self, "hooks", _normalize_hooks(self.hooks))
+
     @classmethod
     def from_dict(cls, data: Any) -> GameConfig:
         """Build and validate a GameConfig from a mapping."""
@@ -152,6 +238,8 @@ class GameConfig:
             end_condition=data.get("end_condition", "empty_hand"),
             max_turns=data.get("max_turns"),
             shuffle_seed=data.get("shuffle_seed"),
+            deck=data.get("deck"),
+            hooks=data.get("hooks"),
         )
 
     @classmethod
@@ -192,4 +280,4 @@ class GameConfig:
         }
 
 
-__all__ = ["GameConfig"]
+__all__ = ["HOOK_NAMES", "GameConfig"]
