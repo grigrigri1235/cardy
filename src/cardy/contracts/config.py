@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -130,6 +130,10 @@ def _validate_optional_int(value: Any, field_name: str) -> int | None:
     return value
 
 
+def _rebuild_config(values: dict[str, Any]) -> GameConfig:
+    return GameConfig(**values)
+
+
 @dataclass(frozen=True, slots=True)
 class GameConfig:
     """Validated configuration contract passed when hosting a game.
@@ -159,6 +163,15 @@ class GameConfig:
     shuffle_seed: int | None = None
     deck: tuple[Mapping[str, str], ...] | None = field(default=None, hash=False)
     hooks: Mapping[str, str] | None = field(default=None, hash=False)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # mappingproxy cannot be pickled or deep-copied; rebuild from plain containers.
+        values = {f.name: getattr(self, f.name) for f in fields(self)}
+        if self.deck is not None:
+            values["deck"] = [dict(card) for card in self.deck]
+        if self.hooks is not None:
+            values["hooks"] = dict(self.hooks)
+        return (_rebuild_config, (values,))
 
     def __post_init__(self) -> None:
         _validate_positive_int(self.deck_size, "deck_size")

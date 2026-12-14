@@ -135,3 +135,56 @@ def test_sample_config_still_builds_blank_cards() -> None:
     state = create_game(cfg)
     assert all(c.to_dict() == {"card_id": c.card_id} for c in state.deck.cards)
     assert json.loads(path.read_text(encoding="utf-8")).get("deck") is None
+
+
+# --- copy / pickle round-trips -------------------------------------------------
+
+
+def _round_trips(obj):
+    import copy
+    import pickle
+
+    return [copy.copy(obj), copy.deepcopy(obj), pickle.loads(pickle.dumps(obj))]
+
+
+@pytest.mark.parametrize(
+    "card", [Card("card-001"), Card("card-002", {"rank": "10", "suit": "spades"})]
+)
+def test_card_copy_and_pickle_round_trip(card):
+    for clone in _round_trips(card):
+        assert clone == card
+        assert hash(clone) == hash(card)
+        with pytest.raises(TypeError):
+            clone.attributes["x"] = "y"
+
+
+def test_game_config_copy_and_pickle_round_trip():
+    config = GameConfig(
+        deck_size=4,
+        initial_hand_size=1,
+        min_players=2,
+        max_players=4,
+        deck=[{"rank": str(i)} for i in range(4)],
+        hooks={"validate_action": "cardy.games.president:validate_action"},
+    )
+    for clone in _round_trips(config):
+        assert clone == config
+        assert hash(clone) == hash(config)
+        with pytest.raises(TypeError):
+            clone.hooks["x"] = "y"
+    plain = GameConfig(deck_size=4, initial_hand_size=1, min_players=2, max_players=2)
+    for clone in _round_trips(plain):
+        assert clone == plain
+
+
+def test_game_state_copy_and_pickle_round_trip():
+    config = GameConfig(
+        deck_size=4,
+        initial_hand_size=1,
+        min_players=2,
+        max_players=2,
+        deck=[{"rank": str(i)} for i in range(4)],
+    )
+    state = create_game(config)
+    for clone in _round_trips(state):
+        assert clone == state

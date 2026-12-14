@@ -85,6 +85,10 @@ class Card:
                 )
         object.__setattr__(self, "attributes", MappingProxyType(copied))
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        # mappingproxy cannot be pickled or deep-copied; rebuild from a plain dict.
+        return (Card, (self.card_id, dict(self.attributes)))
+
     def attribute(self, name: str, default: str | None = None) -> str | None:
         """Return the attribute *name*, or *default* when the card lacks it."""
         return self.attributes.get(name, default)
