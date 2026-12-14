@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections import deque
+from collections.abc import Sequence
 from pathlib import Path
 import threading
 import time
@@ -55,10 +56,10 @@ class _FakeTableClient:
             pass
         return item
 
-    def send_play_card(self, card_id: str) -> None:
+    def send_play(self, card_ids: Sequence[str]) -> None:
         if self._send_error is not None:
             raise self._send_error
-        self.sent_cards.append(card_id)
+        self.sent_cards.extend(card_ids)
 
 
 class _ScriptedTimeoutClient(_FakeTableClient):
@@ -597,11 +598,11 @@ def test_disconnect_resilience_across_wait_and_send() -> None:
             )
             self._attempts = 0
 
-        def send_play_card(self, card_id: str) -> None:
+        def send_play(self, card_ids: Sequence[str]) -> None:
             self._attempts += 1
             if self._attempts == 1:
                 raise ClientError("transient send error", code="SEND_FAIL")
-            super().send_play_card(card_id)
+            super().send_play(card_ids)
 
     c_rec = _RecoveringClient()
     in_rec, out_rec, _ = _make_scripted_io(["1", "1"])
@@ -834,7 +835,7 @@ def test_local_turn_drains_queued_game_over_before_send_and_on_connection_closed
                 return []
             return self._poll_batches.popleft()
 
-    # Case 1: GAME_OVER arrives while waiting at input_fn (drained before send_play_card)
+    # Case 1: GAME_OVER arrives while waiting at input_fn (drained before send_play)
     c_pre = _PollableTableClient(
         pre_send_msgs=[WireMessage(MessageType.GAME_OVER, forfeit_go)]
     )
@@ -851,7 +852,7 @@ def test_local_turn_drains_queued_game_over_before_send_and_on_connection_closed
     assert res_pre.disconnected is False
     assert sum("================== GAME OVER ==================" in line for line in out_pre) == 1
 
-    # Case 2: GAME_OVER queued when send_play_card raises ConnectionClosedError
+    # Case 2: GAME_OVER queued when send_play raises ConnectionClosedError
     finished_state = _make_state_payload(
         phase="FINISHED",
         local_id="player-1",
