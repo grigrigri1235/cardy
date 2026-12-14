@@ -16,6 +16,7 @@ reports it for a removal that does not end the game.)
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 
 from cardy.contracts.engine import GamePhase
@@ -25,7 +26,47 @@ from cardy.contracts.errors import (
     OutOfTurnError,
     PlayerNotFoundError,
 )
-from cardy.engine.model import GameState, Hand, Table
+from cardy.engine.model import Card, GameState, Hand, Table
+
+
+def move_cards_to_table(
+    state: GameState, player_id: str, card_ids: Sequence[str]
+) -> GameState:
+    """Move the cards *card_ids* from *player_id*'s hand onto the table.
+
+    The cards land on the table in the given order, so the last id ends up on
+    top. Nothing else changes: no turn change, no ``turn_number``, no end
+    check. Raises ``PlayerNotFoundError`` for an unknown player and
+    ``InvalidCardError`` if a card is not in the hand (or is named twice).
+    """
+    player_idx = _player_index(state, player_id)
+    player = state.players[player_idx]
+    remaining = list(player.hand.cards)
+    moved: list[Card] = []
+    for card_id in card_ids:
+        found = next((i for i, c in enumerate(remaining) if c.card_id == card_id), None)
+        if found is None:
+            raise InvalidCardError(
+                f"Card '{card_id}' is not in player '{player_id}'s hand."
+            )
+        moved.append(remaining.pop(found))
+    new_players = (
+        state.players[:player_idx]
+        + (replace(player, hand=Hand(tuple(remaining))),)
+        + state.players[player_idx + 1 :]
+    )
+    return replace(
+        state,
+        players=new_players,
+        table=Table(state.table.cards + tuple(moved)),
+    )
+
+
+def _player_index(state: GameState, player_id: str) -> int:
+    for idx, candidate in enumerate(state.players):
+        if candidate.player_id == player_id:
+            return idx
+    raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
 
 
 def play_card(state: GameState, player_id: str, card_id: str) -> GameState:
