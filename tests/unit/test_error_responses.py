@@ -517,6 +517,46 @@ def test_rejected_actions_send_unicast_error_only_without_broadcasting_state() -
             assert len(game_overs_seen) == 1
 
 
+def test_rejected_action_messages_send_unicast_error_only() -> None:
+    server, engine, _lobby, _router, _responder, states_seen, _overs = _start_routed_session(
+        hands={"player-1": ["a1", "a2"], "player-2": ["b1", "b2"]},
+    )
+
+    with server:
+        with CardyClient() as alice, CardyClient() as bob:
+            alice.connect(server.host, server.port, "Alice")
+            _recv_until_type(alice, MessageType.LOBBY_UPDATE)
+            bob.connect(server.host, server.port, "Bob")
+            _recv_until_type(alice, MessageType.LOBBY_UPDATE)
+            _recv_until_type(bob, MessageType.LOBBY_UPDATE)
+            alice.send_start_game()
+            _recv_until_type(alice, MessageType.STATE_UPDATE)
+            _recv_until_type(bob, MessageType.STATE_UPDATE)
+            assert len(states_seen) == 1
+
+            # Out-of-turn ACTION play by Bob -> OUT_OF_TURN to Bob only.
+            bob.send_play(["b1"])
+            err_turn = _recv_until_type(bob, MessageType.ERROR)
+            assert err_turn.payload["code"] == "OUT_OF_TURN"
+            assert _drain_messages(alice) == []
+
+            # Alice passes on an empty table -> INVALID_ACTION to Alice only.
+            alice.send_pass()
+            err_pass = _recv_until_type(alice, MessageType.ERROR)
+            assert err_pass.payload["code"] == "INVALID_ACTION"
+            assert _drain_messages(bob) == []
+
+            # Alice plays a card she does not own -> INVALID_CARD to Alice only.
+            alice.send_play(["a1", "not-owned"])
+            err_card = _recv_until_type(alice, MessageType.ERROR)
+            assert err_card.payload["code"] == "INVALID_CARD"
+            assert _drain_messages(bob) == []
+
+            assert len(states_seen) == 1
+            assert engine.get_state().active_player_id == "player-1"
+            assert len(engine.get_state().players[0].hand) == 2
+
+
 def test_error_responder_unicasts_framing_protocol_and_unexpected_errors_live() -> None:
     server, _engine, _lobby, router, responder, _states, _game_overs = _start_routed_session()
 
