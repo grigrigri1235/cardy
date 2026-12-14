@@ -191,3 +191,25 @@ def test_game_action_payload_is_frozen() -> None:
     with pytest.raises(TypeError):
         action.payload["card_ids"] = ()  # type: ignore[index]
     assert action.payload["card_ids"] == ("c1",)
+
+
+def test_pass_with_only_validate_overridden_keeps_default_apply() -> None:
+    config = GameConfig(
+        deck_size=12,
+        initial_hand_size=3,
+        min_players=2,
+        max_players=4,
+        shuffle_seed=1,
+        hooks={"validate_action": "tests.doubles.fake_hooks:validate_action"},
+    )
+    engine = make_engine(config)
+    engine.start_game(PLAYERS)
+    before = engine.get_state()
+    engine.handle_action(passing("p1"))
+    after = engine.get_state()
+    last = after.last_action
+    assert (last.player_id, last.action_type, last.cards) == ("p1", "pass", ())
+    assert after.active_player_id == "p2"
+    assert after.turn_number == before.turn_number
+    assert after.table == before.table
+    assert after.players == before.players
