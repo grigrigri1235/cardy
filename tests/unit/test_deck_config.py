@@ -74,7 +74,7 @@ def test_hooks_must_be_object(hooks: Any) -> None:
 
 def test_deck_accepted_and_read_only() -> None:
     deck = [{"rank": "3", "suit": "hearts"}, {"rank": "4", "suit": "hearts"}]
-    cfg = GameConfig.from_dict(_base(deck=deck))
+    cfg = GameConfig.from_dict(_base(deck=deck, deck_size=2, initial_hand_size=1, max_players=2))
     assert cfg.deck is not None
     assert tuple(dict(c) for c in cfg.deck) == tuple(deck)
     assert isinstance(cfg.deck, tuple)
@@ -87,7 +87,13 @@ def test_deck_accepted_and_read_only() -> None:
 
 def test_config_with_deck_and_hooks_is_hashable() -> None:
     cfg = GameConfig.from_dict(
-        _base(deck=[{"rank": "3", "suit": "hearts"}], hooks={"check_end": "a.b:c"})
+        _base(
+            deck=[{"rank": "3", "suit": "hearts"}, {"rank": "4", "suit": "hearts"}],
+            deck_size=2,
+            max_players=2,
+            initial_hand_size=1,
+            hooks={"check_end": "a.b:c"},
+        )
     )
     assert isinstance(hash(cfg), int)
 
@@ -111,3 +117,58 @@ def test_config_with_deck_and_hooks_is_hashable() -> None:
 def test_bad_deck_rejected(deck: Any, match: str) -> None:
     with pytest.raises(InvalidConfigError, match=match):
         GameConfig.from_dict(_base(deck=deck))
+
+
+def test_deck_cards_must_share_the_same_keys() -> None:
+    deck = [{"rank": "3", "suit": "hearts"}, {"rank": "4"}]
+    with pytest.raises(InvalidConfigError, match="same attribute names"):
+        GameConfig.from_dict(_base(deck=deck, deck_size=2, initial_hand_size=1, max_players=2))
+
+
+def test_deck_size_must_equal_deck_length() -> None:
+    deck = [{"rank": "3", "suit": "hearts"}, {"rank": "4", "suit": "hearts"}]
+    with pytest.raises(InvalidConfigError, match="must equal the number of cards"):
+        GameConfig.from_dict(_base(deck=deck, deck_size=3, initial_hand_size=1, max_players=2))
+
+
+def _full_deck() -> list[dict[str, str]]:
+    ranks = ["3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A", "2"]
+    suits = ["clubs", "diamonds", "hearts", "spades"]
+    return [{"rank": r, "suit": s} for s in suits for r in ranks]
+
+
+def test_52_card_deck_loads() -> None:
+    cfg = GameConfig.from_dict(
+        _base(deck=_full_deck(), deck_size=52, initial_hand_size=13, max_players=4)
+    )
+    assert cfg.deck is not None
+    assert len(cfg.deck) == 52
+    assert len({tuple(c.items()) for c in cfg.deck}) == 52
+
+
+def test_to_dict_omits_deck_and_hooks_when_unset() -> None:
+    cfg = GameConfig.from_dict(_base())
+    assert "deck" not in cfg.to_dict()
+    assert "hooks" not in cfg.to_dict()
+
+
+def test_round_trip_with_deck_and_hooks() -> None:
+    data = _base(
+        deck=_full_deck(),
+        deck_size=52,
+        initial_hand_size=13,
+        hooks={"validate_action": "cardy.games.president:validate_action"},
+    )
+    cfg = GameConfig.from_dict(data)
+    out = cfg.to_dict()
+    assert out["deck"] == _full_deck()
+    assert out["hooks"] == {"validate_action": "cardy.games.president:validate_action"}
+    assert type(out["deck"][0]) is dict
+    assert type(out["hooks"]) is dict
+    assert GameConfig.from_dict(out) == cfg
+    assert GameConfig.from_dict(out).to_dict() == out
+
+
+def test_blank_round_trip_unchanged() -> None:
+    cfg = GameConfig.from_dict(_base())
+    assert GameConfig.from_dict(cfg.to_dict()) == cfg
