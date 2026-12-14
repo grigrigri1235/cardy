@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -35,18 +36,30 @@ ACTION_PASS = "pass"
 CUSTOM_STATE_PASSED_PLAYERS = "passed_player_ids"
 
 
+def _deep_freeze(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _deep_freeze(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_deep_freeze(v) for v in value)
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class GameAction:
     """Unified action issued by a player.
 
     ``action_type`` is ``ACTION_PLAY`` or ``ACTION_PASS``. For play, ``payload``
     is ``{"card_ids": [str, ...]}`` (not empty, unique, non-empty strings).
-    For pass, ``payload`` is ``{}``.
+    For pass, ``payload`` is ``{}``. The payload is deep-frozen on construction:
+    mappings become read-only proxies over a copy, lists become tuples.
     """
 
     player_id: str
     action_type: str
     payload: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "payload", _deep_freeze(self.payload))
 
 
 @runtime_checkable

@@ -32,9 +32,25 @@ def test_game_action_is_frozen_with_fields() -> None:
     action = GameAction("p1", ACTION_PLAY, {"card_ids": ["card-001"]})
     assert action.player_id == "p1"
     assert action.action_type == "play"
-    assert action.payload == {"card_ids": ["card-001"]}
+    assert action.payload == {"card_ids": ("card-001",)}
     with pytest.raises(dataclasses.FrozenInstanceError):
         action.player_id = "p2"  # type: ignore[misc]
+
+
+def test_game_action_payload_is_deep_frozen_copy() -> None:
+    ids = ["a", "b"]
+    raw = {"card_ids": ids, "meta": {"k": [1, 2]}}
+    action = GameAction("p1", ACTION_PLAY, raw)
+    raw["card_ids"] = []
+    ids.append("c")
+    assert action.payload["card_ids"] == ("a", "b")
+    assert isinstance(action.payload, MappingProxyType)
+    assert isinstance(action.payload["meta"], MappingProxyType)
+    assert action.payload["meta"]["k"] == (1, 2)
+    with pytest.raises(TypeError):
+        action.payload["x"] = 1  # type: ignore[index]
+    with pytest.raises(TypeError):
+        action.payload["meta"]["k"] = 1  # type: ignore[index]
 
 
 def test_game_action_pass_has_empty_payload() -> None:
