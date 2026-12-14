@@ -355,8 +355,8 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
             st_bob = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             st_carol = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             expected_players = [
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True},
-                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
+                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
             ]
             assert st_bob["phase"] == "PLAYING"
             assert st_bob["active_player_id"] == "player-2"
