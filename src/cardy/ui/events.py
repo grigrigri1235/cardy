@@ -306,7 +306,7 @@ class TableEventController:
                 continue
 
             try:
-                self._client.send_play_card(selected_card_id)
+                self._client.send_play([selected_card_id])
             except ConnectionClosedError:
                 closed_outcome, state_updated = self._consume_drained_messages(
                     self._drain_queued_messages(allow_receive_fallback=True)

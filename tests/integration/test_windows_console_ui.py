@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import EngineResult, GamePhase, PlayCardAction
+from cardy.contracts.engine import EngineResult, GameAction, GamePhase, PlayCardAction
 from cardy.contracts.errors import InvalidCardError
 from cardy.networking.shutdown import ShutdownMode
 from cardy.ui.app import ConsoleAppResult, run_app
@@ -354,8 +354,12 @@ class _RejectOnceEngine(FakeGameEngine):
         )
         self._rejected_once = False
 
-    def handle_action(self, action: PlayCardAction) -> EngineResult:
-        if not self._rejected_once and action.card_id == "h1":
+    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
+        if isinstance(action, PlayCardAction):
+            played_ids = [action.card_id]
+        else:
+            played_ids = list(action.payload.get("card_ids", ()))
+        if not self._rejected_once and "h1" in played_ids:
             self._rejected_once = True
             raise InvalidCardError("Rule blocked card 'h1' on opening move.")
         return super().handle_action(action)
