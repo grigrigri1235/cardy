@@ -111,6 +111,11 @@ def _normalize_deck(value: Any) -> tuple[Mapping[str, str], ...] | None:
                 raise InvalidConfigError(
                     f"Deck entry {index} attribute '{key}' must be a non-empty string, got {attr!r}."
                 )
+        if cards and set(card) != set(cards[0]):
+            raise InvalidConfigError(
+                f"Deck entry {index} has attributes {sorted(card)} but entry 0 has "
+                f"{sorted(cards[0])}; all cards must use the same attribute names."
+            )
         cards.append(MappingProxyType(dict(card)))
     return tuple(cards)
 
@@ -208,6 +213,12 @@ class GameConfig:
         object.__setattr__(self, "deck", _normalize_deck(self.deck))
         object.__setattr__(self, "hooks", _normalize_hooks(self.hooks))
 
+        if self.deck is not None and len(self.deck) != self.deck_size:
+            raise InvalidConfigError(
+                f"Config field 'deck_size' ({self.deck_size}) must equal the number "
+                f"of cards in 'deck' ({len(self.deck)})."
+            )
+
     @classmethod
     def from_dict(cls, data: Any) -> GameConfig:
         """Build and validate a GameConfig from a mapping."""
@@ -268,7 +279,7 @@ class GameConfig:
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
-        return {
+        data: dict[str, Any] = {
             "deck_size": self.deck_size,
             "initial_hand_size": self.initial_hand_size,
             "min_players": self.min_players,
@@ -278,6 +289,11 @@ class GameConfig:
             "max_turns": self.max_turns,
             "shuffle_seed": self.shuffle_seed,
         }
+        if self.deck is not None:
+            data["deck"] = [dict(card) for card in self.deck]
+        if self.hooks is not None:
+            data["hooks"] = dict(self.hooks)
+        return data
 
 
 __all__ = ["HOOK_NAMES", "GameConfig"]
