@@ -9,12 +9,26 @@ from typing import Any
 
 
 class MessageType(str, Enum):
-    """Supported client-server wire protocol message types."""
+    """Supported client-server wire protocol message types.
+
+    ``ACTION`` (client -> server) is the unified play/pass message::
+
+        {"type": "ACTION", "payload": {"action_type": "play",
+                                       "payload": {"card_ids": ["card-001"]}}}
+        {"type": "ACTION", "payload": {"action_type": "pass", "payload": {}}}
+
+    A client-sent ``player_id`` is ignored. ``STATE_UPDATE`` carries
+    ``"last_action"`` (``null`` or ``{"player_id", "username", "action_type",
+    "cards": [card dicts]}``) and per-player ``"has_passed"`` (bool).
+
+    ``PLAY_CARD`` is deprecated in favour of ``ACTION`` but still accepted.
+    """
 
     # Client -> Server
     JOIN = "JOIN"
     START_GAME = "START_GAME"
-    PLAY_CARD = "PLAY_CARD"
+    PLAY_CARD = "PLAY_CARD"  # deprecated, use ACTION
+    ACTION = "ACTION"
     LEAVE = "LEAVE"
 
     # Server -> Client
@@ -23,6 +37,10 @@ class MessageType(str, Enum):
     STATE_UPDATE = "STATE_UPDATE"
     ERROR = "ERROR"
     GAME_OVER = "GAME_OVER"
+
+
+STATE_FIELD_LAST_ACTION = "last_action"
+PLAYER_FIELD_HAS_PASSED = "has_passed"
 
 
 class ProtocolMessageError(ValueError):
@@ -99,6 +117,8 @@ def parse_message(data: Any) -> WireMessage:
 
 
 __all__ = [
+    "PLAYER_FIELD_HAS_PASSED",
+    "STATE_FIELD_LAST_ACTION",
     "MessageType",
     "ProtocolMessageError",
     "WireMessage",

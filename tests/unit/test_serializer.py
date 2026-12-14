@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 import pytest
 
-from cardy.contracts.engine import EngineResult, GamePhase, PlayCardAction
+from cardy.contracts.engine import (
+    ACTION_PASS,
+    ACTION_PLAY,
+    CUSTOM_STATE_PASSED_PLAYERS,
+    EngineResult,
+    GamePhase,
+    LastAction,
+    PlayCardAction,
+)
 from cardy.contracts.errors import PlayerNotFoundError
 from cardy.networking.serializer import (
     serialize_card,
     serialize_game_over,
+    serialize_last_action,
     serialize_state_for_player,
     serialize_state_per_player,
 )
@@ -108,12 +118,14 @@ def test_serialize_state_for_player_isolates_hands_and_counts_on_empty_table() -
             "username": "Alice",
             "card_count": 3,
             "is_active": True,
+            "has_passed": False,
         },
         {
             "player_id": "p2",
             "username": "Bob",
             "card_count": 2,
             "is_active": False,
+            "has_passed": False,
         },
     ]
     assert p1_payload["table"] == {"cards": [], "top_card": None, "count": 0}
@@ -139,12 +151,14 @@ def test_serialize_state_for_player_isolates_hands_and_counts_on_empty_table() -
             "username": "Alice",
             "card_count": 3,
             "is_active": True,
+            "has_passed": False,
         },
         {
             "player_id": "p2",
             "username": "Bob",
             "card_count": 2,
             "is_active": False,
+            "has_passed": False,
         },
     ]
     p2_json = json.dumps(p2_payload)
@@ -177,9 +191,9 @@ def test_serialize_state_after_plays_updates_table_counts_and_active_player() ->
         "count": 2,
     }
     assert payload_for_p3["players"] == [
-        {"player_id": "p1", "username": "Alice", "card_count": 1, "is_active": False},
-        {"player_id": "p2", "username": "Bob", "card_count": 1, "is_active": False},
-        {"player_id": "p3", "username": "Carol", "card_count": 2, "is_active": True},
+        {"player_id": "p1", "username": "Alice", "card_count": 1, "is_active": False, "has_passed": False},
+        {"player_id": "p2", "username": "Bob", "card_count": 1, "is_active": False, "has_passed": False},
+        {"player_id": "p3", "username": "Carol", "card_count": 2, "is_active": True, "has_passed": False},
     ]
     assert payload_for_p3["you"]["hand"] == [{"card_id": "c1"}, {"card_id": "c2"}]
     assert json.loads(json.dumps(payload_for_p3)) == payload_for_p3
@@ -311,3 +325,113 @@ def test_serialize_game_over_handles_none_winner_and_explicit_state_override() -
         "winner_id": "p-missing",
         "winner_username": None,
     }
+
+
+@dataclass(frozen=True)
+class _ExtendedState:
+    """State exposing the optional last_action and custom_state attributes."""
+
+    phase: GamePhase
+    players: tuple[Any, ...]
+    table: Any
+    active_player_id: str | None
+    winner_id: str | None
+    last_action: LastAction | None = None
+    custom_state: Any = None
+    deck: tuple[str, ...] = ("deck-secret-1", "deck-secret-2")
+    shuffle_seed: int = 987654
+
+
+def _extended_state(**overrides: Any) -> _ExtendedState:
+    players = (
+        FakePlayer("p1", "Alice", FakeHand((_MetadataCard("a-1", "hearts", "A"),))),
+        FakePlayer("p2", "Bob", FakeHand((FakeCard("b-1"), FakeCard("b-2")))),
+    )
+    fields: dict[str, Any] = {
+        "phase": GamePhase.PLAYING,
+        "players": players,
+        "table": FakeTable(()),
+        "active_player_id": "p1",
+        "winner_id": None,
+    }
+    fields.update(overrides)
+    return _ExtendedState(**fields)
+
+
+def test_serialize_last_action_none_and_play_and_pass() -> None:
+    assert serialize_last_action(None) is None
+    played = LastAction(
+        "p2", "Bob", ACTION_PLAY, (_MetadataCard("c-9", "spades", "K"),)
+    )
+    assert serialize_last_action(played) == {
+        "player_id": "p2",
+        "username": "Bob",
+        "action_type": "play",
+        "cards": [{"card_id": "c-9", "suit": "spades", "rank": "K"}],
+    }
+    assert serialize_last_action(LastAction("p1", "Alice", ACTION_PASS)) == {
+        "player_id": "p1",
+        "username": "Alice",
+        "action_type": "pass",
+        "cards": [],
+    }
+
+
+def test_state_without_new_attributes_has_null_last_action_and_not_passed() -> None:
+    state = FakeGameEngine(hands={"p1": ["a"], "p2": ["b"]}).start_game(
+        [("p1", "Alice"), ("p2", "Bob")]
+    )
+    payload = serialize_state_for_player(state, "p1")
+    assert payload["last_action"] is None
+    assert [p["has_passed"] for p in payload["players"]] == [False, False]
+
+
+def test_state_payload_includes_last_action_and_has_passed() -> None:
+    last = LastAction("p2", "Bob", ACTION_PLAY, (_MetadataCard("c-9", "clubs", "7"),))
+    state = _extended_state(
+        last_action=last,
+        custom_state=MappingProxyType({CUSTOM_STATE_PASSED_PLAYERS: ("p2",)}),
+    )
+    payload = serialize_state_for_player(state, "p1")
+    assert payload["last_action"]["cards"] == [
+        {"card_id": "c-9", "suit": "clubs", "rank": "7"}
+    ]
+    assert payload["last_action"]["player_id"] == "p2"
+    assert [(p["player_id"], p["has_passed"]) for p in payload["players"]] == [
+        ("p1", False),
+        ("p2", True),
+    ]
+
+
+def test_card_attributes_survive_in_hand_and_table() -> None:
+    state = _extended_state(table=FakeTable((_MetadataCard("t-1", "diamonds", "Q"),)))
+    payload = serialize_state_for_player(state, "p1")
+    assert payload["you"]["hand"] == [
+        {"card_id": "a-1", "suit": "hearts", "rank": "A"}
+    ]
+    assert payload["table"]["cards"] == [
+        {"card_id": "t-1", "suit": "diamonds", "rank": "Q"}
+    ]
+
+
+def test_payload_never_leaks_hidden_state() -> None:
+    state = _extended_state(
+        last_action=LastAction("p2", "Bob", ACTION_PASS),
+        custom_state=MappingProxyType(
+            {CUSTOM_STATE_PASSED_PLAYERS: ("p2",), "secret_key": "secret-value"}
+        ),
+    )
+    payload = serialize_state_for_player(state, "p1")
+    assert "custom_state" not in payload
+    text = json.dumps(payload)
+    for forbidden in (
+        "deck",
+        "shuffle_seed",
+        "custom_state",
+        "secret_key",
+        "secret-value",
+        "987654",
+        "b-1",
+        "b-2",
+    ):
+        assert forbidden not in text

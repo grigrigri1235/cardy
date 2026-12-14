@@ -352,8 +352,8 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             u3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
 
             expected_players = [
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True},
-                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
+                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
             ]
             assert u2["phase"] == "PLAYING"
             assert u2["active_player_id"] == "player-2"
@@ -440,8 +440,8 @@ def test_midgame_non_active_player_disconnect_preserves_active_turn_and_continue
             for u in (u1, u3):
                 assert u["active_player_id"] == "player-1"
                 assert u["players"] == [
-                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True},
-                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False},
+                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True, "has_passed": False},
+                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
                 ]
 
             # Alice plays her cards and wins the game cleanly with Carol remaining
@@ -728,8 +728,8 @@ def test_remove_player_helper_across_lobby_playing_and_finished() -> None:
             res1 = coordinator.remove_player("player-3")
             assert res1 is not None and res1.game_over is False
             assert _recv_until_type(c1, MessageType.STATE_UPDATE).payload["players"] == [
-                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": True},
-                {"player_id": "player-2", "username": "Bob", "card_count": 1, "is_active": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": True, "has_passed": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 1, "is_active": False, "has_passed": False},
             ]
             assert _recv_until_type(c2, MessageType.STATE_UPDATE).payload["active_player_id"] == "player-1"
 
