@@ -103,3 +103,15 @@ def test_real_game_state_still_satisfies_state_protocol() -> None:
         GameConfig(deck_size=12, initial_hand_size=3, min_players=2, max_players=4)
     )
     assert isinstance(state, GameStateProtocol)
+
+
+def test_freeze_custom_state_is_read_only_deep_copy() -> None:
+    raw = {CUSTOM_STATE_PASSED_PLAYERS: ["p2"], "nested": {"a": [1]}}
+    frozen = contracts.freeze_custom_state(raw)
+    raw[CUSTOM_STATE_PASSED_PLAYERS].append("p3")
+    assert frozen[CUSTOM_STATE_PASSED_PLAYERS] == ("p2",)
+    assert frozen["nested"]["a"] == (1,)
+    assert isinstance(frozen["nested"], MappingProxyType)
+    with pytest.raises(TypeError):
+        frozen["x"] = 1  # type: ignore[index]
+    assert "freeze_custom_state" in contracts.__all__

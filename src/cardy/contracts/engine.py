@@ -44,6 +44,15 @@ def _deep_freeze(value: Any) -> Any:
     return value
 
 
+def freeze_custom_state(mapping: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return a deep-frozen, read-only copy of *mapping*.
+
+    Mappings become ``MappingProxyType`` over a copy, lists and tuples become
+    tuples, recursively. States expose ``custom_state`` as such a mapping.
+    """
+    return _deep_freeze(mapping)
+
+
 @dataclass(frozen=True, slots=True)
 class GameAction:
     """Unified action issued by a player.
@@ -59,7 +68,7 @@ class GameAction:
     payload: Mapping[str, Any]
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "payload", _deep_freeze(self.payload))
+        object.__setattr__(self, "payload", freeze_custom_state(self.payload))
 
 
 @runtime_checkable
@@ -119,7 +128,7 @@ class GameStateProtocol(Protocol):
     - ``last_action``: ``LastAction | None``.
     - ``custom_state``: a read-only mapping (for example
       ``types.MappingProxyType``) with public sub-round data. Producers must
-      not expose a mutable mapping. ``CUSTOM_STATE_PASSED_PLAYERS`` names the
+      not expose a mutable mapping; ``freeze_custom_state`` builds one. ``CUSTOM_STATE_PASSED_PLAYERS`` names the
       key holding passed player ids.
     """
 
