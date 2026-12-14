@@ -81,8 +81,8 @@ def test_table_top_card_is_last_card_or_none() -> None:
     assert Table((Card("card-001"), Card("card-002"))).top_card == Card("card-002")
 
 
-def test_card_holds_only_card_id() -> None:
-    assert [f.name for f in dataclasses.fields(Card)] == ["card_id"]
+def test_card_fields_are_id_and_attributes() -> None:
+    assert [f.name for f in dataclasses.fields(Card)] == ["card_id", "attributes"]
 
 
 @pytest.mark.parametrize(

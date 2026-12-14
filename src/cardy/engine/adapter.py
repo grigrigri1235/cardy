@@ -40,6 +40,7 @@ from cardy.contracts.errors import InvalidActionError, PlayerNotFoundError
 # Import the modules, not the functions, so the functions are looked up at
 # call time (tests replace them, and the stubs get replaced by real code).
 from cardy.engine import rules, setup
+from cardy.engine.hooks import load_hooks
 from cardy.engine.model import GameState
 
 REASON_PLAYER_DISCONNECTED = "player_disconnected"
@@ -61,6 +62,8 @@ class EngineAdapter:
                 f"config must be a GameConfig, got {type(config).__name__}."
             )
         self._config = config
+        self._hooks = load_hooks(config)
+        self._has_hooks = bool(config.hooks)
         self._started = False
         self._state = GameState(config=config, phase=GamePhase.LOBBY)
 
@@ -80,19 +83,27 @@ class EngineAdapter:
         return new_state
 
     def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
-        """Play a card for ``action.player_id`` and report the outcome.
+        """Run *action* for ``action.player_id`` and report the outcome.
 
-        Accepts a ``PlayCardAction`` or a ``GameAction`` with ``action_type``
-        ``"play"`` and exactly one card id. Several card ids, ``"pass"`` and
-        unknown types raise ``InvalidActionError``.
+        Accepts a ``PlayCardAction`` or a ``GameAction`` (``play`` with
+        ``card_ids``, or ``pass``). A ``PlayCardAction`` counts as a play of
+        one card. Without custom hooks, a play of exactly one card runs
+        ``rules.play_card`` (Sprint 1 path). Everything else goes to
+        ``rules.handle_action``, where the default hooks reject a pass, a
+        multi-card play and unknown types with ``InvalidActionError``. With
+        custom hooks every action goes to ``rules.handle_action``.
         """
         if not self._started:
             raise InvalidActionError(
                 f"Cannot play card while game is in phase {self._state.phase.value}."
             )
-        card_id = _single_card_id(action)
+        game_action = _as_game_action(action)
         previous = self._state
-        new_state = rules.play_card(previous, action.player_id, card_id)
+        card_id = None if self._has_hooks else _single_card_id(game_action)
+        if card_id is not None:
+            new_state = rules.play_card(previous, game_action.player_id, card_id)
+        else:
+            new_state = rules.handle_action(previous, game_action, self._hooks)
         self._state = new_state
         return _to_result(previous, new_state, reason_if_not_ended=None)
 
@@ -101,7 +112,10 @@ class EngineAdapter:
         if not self._started:
             raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
         previous = self._state
-        new_state = rules.remove_player(previous, player_id)
+        if self._has_hooks:
+            new_state = rules.remove_player_with_hooks(previous, player_id, self._hooks)
+        else:
+            new_state = rules.remove_player(previous, player_id)
         self._state = new_state
         return _to_result(
             previous, new_state, reason_if_not_ended=REASON_PLAYER_DISCONNECTED
@@ -112,20 +126,22 @@ class EngineAdapter:
         return self._state
 
 
-def _single_card_id(action: PlayCardAction | GameAction) -> str:
-    """Return the one card id to play, or raise ``InvalidActionError``."""
-    if not isinstance(action, GameAction):
-        return action.card_id
+def _as_game_action(action: PlayCardAction | GameAction) -> GameAction:
+    """Convert a ``PlayCardAction`` to the equivalent one-card ``GameAction``."""
+    if isinstance(action, GameAction):
+        return action
+    return GameAction(action.player_id, ACTION_PLAY, {"card_ids": [action.card_id]})
+
+
+def _single_card_id(action: GameAction) -> str | None:
+    """Return the card id of a one-card play, or ``None`` for any other action."""
     if action.action_type != ACTION_PLAY:
-        raise InvalidActionError(
-            f"Unsupported action type '{action.action_type}' for this engine."
-        )
+        return None
     card_ids = action.payload.get("card_ids")
-    if not isinstance(card_ids, (list, tuple)) or len(card_ids) != 1:
-        raise InvalidActionError(
-            "This engine can only play exactly one card per action."
-        )
-    return card_ids[0]
+    if not isinstance(card_ids, tuple) or len(card_ids) != 1:
+        return None
+    card_id = card_ids[0]
+    return card_id if isinstance(card_id, str) and card_id else None
 
 
 def _to_result(

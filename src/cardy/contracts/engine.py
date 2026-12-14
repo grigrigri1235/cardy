@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -35,18 +36,51 @@ ACTION_PASS = "pass"
 CUSTOM_STATE_PASSED_PLAYERS = "passed_player_ids"
 
 
+def _deep_freeze(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _deep_freeze(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_deep_freeze(v) for v in value)
+    if isinstance(value, (set, frozenset)):
+        try:
+            return frozenset(_deep_freeze(v) for v in value)
+        except TypeError as exc:
+            raise TypeError(f"cannot freeze set item: {exc}") from exc
+    try:
+        hash(value)
+    except TypeError:
+        raise TypeError(
+            f"cannot freeze unhashable mutable value of type {type(value).__name__}"
+        ) from None
+    return value
+
+
+def freeze_custom_state(mapping: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return a deep-frozen, read-only copy of *mapping*.
+
+    Mappings become ``MappingProxyType`` over a copy, lists and tuples become
+    tuples, sets become frozensets, recursively. Other unhashable values
+    (e.g. ``bytearray``) raise ``TypeError``. States expose ``custom_state`` as such a mapping.
+    """
+    return _deep_freeze(mapping)
+
+
 @dataclass(frozen=True, slots=True)
 class GameAction:
     """Unified action issued by a player.
 
     ``action_type`` is ``ACTION_PLAY`` or ``ACTION_PASS``. For play, ``payload``
     is ``{"card_ids": [str, ...]}`` (not empty, unique, non-empty strings).
-    For pass, ``payload`` is ``{}``.
+    For pass, ``payload`` is ``{}``. The payload is deep-frozen on construction:
+    mappings become read-only proxies over a copy, lists become tuples, sets become frozensets.
     """
 
     player_id: str
     action_type: str
     payload: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "payload", freeze_custom_state(self.payload))
 
 
 @runtime_checkable
@@ -106,7 +140,7 @@ class GameStateProtocol(Protocol):
     - ``last_action``: ``LastAction | None``.
     - ``custom_state``: a read-only mapping (for example
       ``types.MappingProxyType``) with public sub-round data. Producers must
-      not expose a mutable mapping. ``CUSTOM_STATE_PASSED_PLAYERS`` names the
+      not expose a mutable mapping; ``freeze_custom_state`` builds one. ``CUSTOM_STATE_PASSED_PLAYERS`` names the
       key holding passed player ids.
     """
 

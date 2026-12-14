@@ -658,11 +658,11 @@ def test_action_play_and_pass_reach_engine_as_game_action_with_bound_player_id()
     assert all(isinstance(a, GameAction) for a in engine.actions)
     play, pass_, spoof = engine.actions
     assert (play.player_id, play.action_type) == ("player-1", "play")
-    assert dict(play.payload) == {"card_ids": ["a1", "a2"]}
+    assert dict(play.payload) == {"card_ids": ("a1", "a2")}
     assert (pass_.player_id, pass_.action_type) == ("player-2", "pass")
     assert dict(pass_.payload) == {}
     assert spoof.player_id == "player-2"
-    assert dict(spoof.payload) == {"card_ids": ["b1"]}
+    assert dict(spoof.payload) == {"card_ids": ("b1",)}
 
 
 def test_action_bad_payloads_get_unicast_invalid_action_error() -> None:
