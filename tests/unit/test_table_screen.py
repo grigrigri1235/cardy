@@ -371,3 +371,59 @@ def test_format_table_screen_uses_rank_suit_labels_in_hand_and_top_card() -> Non
     assert "Top Card: 3C" in rendered
     assert resolve_card_selection("2", extract_hand_card_ids(payload)) == "c2"
     assert resolve_card_selection("c1", extract_hand_card_ids(payload)) == "c1"
+
+
+def test_last_action_line_none_play_and_pass() -> None:
+    payload = _sample_state_payload()
+    assert "Last Action: (none)" in format_table_screen(payload)
+
+    payload["last_action"] = None
+    assert "Last Action: (none)" in format_table_screen(payload)
+
+    payload["last_action"] = {
+        "player_id": "p1",
+        "username": "Alice",
+        "action_type": "play",
+        "cards": [{"card_id": "c1", "rank": "10", "suit": "spades"}],
+    }
+    assert "Last Action: Alice played 10S" in format_table_screen(payload)
+
+    payload["last_action"]["cards"].append(
+        {"card_id": "c2", "rank": "J", "suit": "hearts"}
+    )
+    assert "Last Action: Alice played 10S, JH" in format_table_screen(payload)
+
+    payload["last_action"] = {
+        "player_id": "p2",
+        "username": "Bob",
+        "action_type": "pass",
+        "cards": [],
+    }
+    assert "Last Action: Bob passed" in format_table_screen(payload)
+
+
+def test_last_action_line_sits_after_turn_line() -> None:
+    payload = _sample_state_payload()
+    lines = format_table_screen(payload).splitlines()
+    turn_idx = lines.index(">>> YOUR TURN <<<")
+    assert lines[turn_idx + 1] == "Last Action: (none)"
+
+
+def test_last_action_line_falls_back_to_player_name_lookup() -> None:
+    payload = _sample_state_payload()
+    payload["last_action"] = {"player_id": "p2", "action_type": "pass"}
+    assert "Last Action: Bob passed" in format_table_screen(payload)
+
+
+def test_passed_marker_shown_only_for_opponents_who_passed() -> None:
+    payload = _sample_state_payload(active_player_id="p1")
+    payload["players"][1]["has_passed"] = True
+    payload["players"][2]["has_passed"] = False
+    payload["players"][0]["has_passed"] = True  # local player: not listed
+
+    rendered = format_table_screen(payload)
+
+    assert "  - Bob (p2): 3 card(s) [PASSED]" in rendered
+    assert "  - Carol (p3): 1 card(s)" in rendered
+    assert "Carol (p3): 1 card(s) [PASSED]" not in rendered
+    assert rendered.count("[PASSED]") == 1
