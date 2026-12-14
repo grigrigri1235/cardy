@@ -23,6 +23,7 @@ InputFn = Callable[[str], str]
 OutputFn = Callable[[str], Any]
 
 _QUIT_COMMANDS = frozenset({"q", "quit"})
+_PASS_COMMAND = "pass"
 
 
 def _validate_receive_timeout(receive_timeout: Any) -> float:
@@ -242,11 +243,11 @@ class TableEventController:
         while True:
             if hand_card_ids:
                 prompt = (
-                    f"Select a card to play (1-{len(hand_card_ids)} or card_id, "
-                    "or 'q' to quit): "
+                    f"Select a card to play (1-{len(hand_card_ids)} or card_id), "
+                    "'pass', or 'q' to quit: "
                 )
             else:
-                prompt = "No cards in hand (enter 'q' to quit): "
+                prompt = "No cards in hand (enter 'pass' or 'q' to quit): "
 
             try:
                 raw_choice = self._input_fn(prompt)
@@ -292,21 +293,29 @@ class TableEventController:
             if state_updated:
                 return None
 
-            selected_card_id = resolve_card_selection(raw_choice, hand_card_ids)
-            if selected_card_id is None:
+            is_pass = cleaned.lower() == _PASS_COMMAND
+            selected_card_id = (
+                None if is_pass else resolve_card_selection(raw_choice, hand_card_ids)
+            )
+            if not is_pass and selected_card_id is None:
                 if hand_card_ids:
                     self._output_fn(
                         f"Invalid card selection {cleaned!r}. "
-                        f"Enter 1-{len(hand_card_ids)}, a valid card_id, or 'q' to quit."
+                        f"Enter 1-{len(hand_card_ids)}, a valid card_id, 'pass', "
+                        "or 'q' to quit."
                     )
                 else:
                     self._output_fn(
-                        "Invalid selection — no playable cards in hand. Enter 'q' to quit."
+                        "Invalid selection — no playable cards in hand. "
+                        "Enter 'pass' or 'q' to quit."
                     )
                 continue
 
             try:
-                self._client.send_play([selected_card_id])
+                if selected_card_id is None:
+                    self._client.send_pass()
+                else:
+                    self._client.send_play([selected_card_id])
             except ConnectionClosedError:
                 closed_outcome, state_updated = self._consume_drained_messages(
                     self._drain_queued_messages(allow_receive_fallback=True)

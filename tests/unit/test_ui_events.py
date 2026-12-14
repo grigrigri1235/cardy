@@ -43,6 +43,7 @@ class _FakeTableClient:
         self.is_connected = connected
         self._incoming: deque[WireMessage | None] = deque(incoming or [])
         self.sent_cards: list[str] = []
+        self.pass_count = 0
         self._send_error = send_error
 
     def receive(self, timeout: float | None = None) -> WireMessage | None:  # noqa: ARG002
@@ -60,6 +61,11 @@ class _FakeTableClient:
         if self._send_error is not None:
             raise self._send_error
         self.sent_cards.extend(card_ids)
+
+    def send_pass(self) -> None:
+        if self._send_error is not None:
+            raise self._send_error
+        self.pass_count += 1
 
 
 class _ScriptedTimeoutClient(_FakeTableClient):
@@ -1316,3 +1322,99 @@ def test_real_tcp_active_player_entering_quit_at_prompt_receives_forfeit_game_ov
     finally:
         if server.is_running:
             server.stop()
+
+
+@pytest.mark.parametrize("pass_input", ["pass", "PASS", "  Pass  "])
+def test_pass_command_sends_pass_action_and_waits_for_state(pass_input: str) -> None:
+    first = _make_state_payload(active_player_id="player-1", hand_ids=["a1", "a2"])
+    nxt = _make_state_payload(active_player_id="player-2", hand_ids=["a1", "a2"])
+    client = _FakeTableClient(
+        player_id="player-1",
+        incoming=[WireMessage(MessageType.STATE_UPDATE, nxt)],
+    )
+    input_fn, outputs, prompts = _make_scripted_io([pass_input])
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=first,
+        receive_timeout=0.05,
+    )
+
+    assert client.pass_count == 1
+    assert client.sent_cards == []
+    assert not any("Invalid card selection" in line for line in outputs)
+    assert "'pass'" in prompts[0]
+    assert result.quit_requested is False
+
+
+def test_pass_command_works_with_empty_hand() -> None:
+    first = _make_state_payload(active_player_id="player-1", hand_ids=[])
+    nxt = _make_state_payload(active_player_id="player-2", hand_ids=[])
+    client = _FakeTableClient(
+        player_id="player-1",
+        incoming=[WireMessage(MessageType.STATE_UPDATE, nxt)],
+    )
+    input_fn, outputs, prompts = _make_scripted_io(["pass"])
+
+    run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=first,
+        receive_timeout=0.05,
+    )
+
+    assert client.pass_count == 1
+    assert "'pass'" in prompts[0]
+    assert not any("Invalid selection" in line for line in outputs)
+
+
+def test_pass_error_reply_is_shown_and_prompt_returns() -> None:
+    state = _make_state_payload(active_player_id="player-1", hand_ids=["a1", "a2"])
+    client = _FakeTableClient(
+        player_id="player-1",
+        incoming=[
+            WireMessage(
+                MessageType.ERROR,
+                {"code": "INVALID_ACTION", "message": "Cannot pass on an empty table."},
+            ),
+        ],
+    )
+    input_fn, outputs, prompts = _make_scripted_io(["pass", "q"])
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=state,
+        receive_timeout=0.05,
+    )
+
+    assert client.pass_count == 1
+    assert any("Cannot pass on an empty table." in line for line in outputs)
+    assert len(prompts) == 2
+    assert result.quit_requested is True
+
+
+def test_pass_send_failure_reports_and_reprompts() -> None:
+    state = _make_state_payload(active_player_id="player-1", hand_ids=["a1"])
+    client = _FakeTableClient(
+        player_id="player-1",
+        send_error=ClientError("boom", code="SEND_FAIL"),
+    )
+    input_fn, outputs, prompts = _make_scripted_io(["pass", "q"])
+
+    result = run_table_session(
+        client,  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=state,
+        receive_timeout=0.05,
+    )
+
+    assert client.pass_count == 0
+    assert any("boom" in line for line in outputs)
+    assert len(prompts) == 2
+    assert result.quit_requested is True
