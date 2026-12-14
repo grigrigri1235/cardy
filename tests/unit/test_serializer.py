@@ -108,12 +108,14 @@ def test_serialize_state_for_player_isolates_hands_and_counts_on_empty_table() -
             "username": "Alice",
             "card_count": 3,
             "is_active": True,
+            "has_passed": False,
         },
         {
             "player_id": "p2",
             "username": "Bob",
             "card_count": 2,
             "is_active": False,
+            "has_passed": False,
         },
     ]
     assert p1_payload["table"] == {"cards": [], "top_card": None, "count": 0}
@@ -139,12 +141,14 @@ def test_serialize_state_for_player_isolates_hands_and_counts_on_empty_table() -
             "username": "Alice",
             "card_count": 3,
             "is_active": True,
+            "has_passed": False,
         },
         {
             "player_id": "p2",
             "username": "Bob",
             "card_count": 2,
             "is_active": False,
+            "has_passed": False,
         },
     ]
     p2_json = json.dumps(p2_payload)
@@ -177,9 +181,9 @@ def test_serialize_state_after_plays_updates_table_counts_and_active_player() ->
         "count": 2,
     }
     assert payload_for_p3["players"] == [
-        {"player_id": "p1", "username": "Alice", "card_count": 1, "is_active": False},
-        {"player_id": "p2", "username": "Bob", "card_count": 1, "is_active": False},
-        {"player_id": "p3", "username": "Carol", "card_count": 2, "is_active": True},
+        {"player_id": "p1", "username": "Alice", "card_count": 1, "is_active": False, "has_passed": False},
+        {"player_id": "p2", "username": "Bob", "card_count": 1, "is_active": False, "has_passed": False},
+        {"player_id": "p3", "username": "Carol", "card_count": 2, "is_active": True, "has_passed": False},
     ]
     assert payload_for_p3["you"]["hand"] == [{"card_id": "c1"}, {"card_id": "c2"}]
     assert json.loads(json.dumps(payload_for_p3)) == payload_for_p3
