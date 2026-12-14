@@ -12,7 +12,7 @@ from cardy.contracts.errors import InvalidActionError, OutOfTurnError
 from cardy.engine import rules
 from cardy.engine.adapter import make_engine
 from cardy.engine.hooks import DEFAULT_HOOKS
-from cardy.engine.model import clear_table, make_state
+from cardy.engine.model import clear_table, make_state, with_custom_state
 
 def play(player_id: str, *card_ids: str) -> GameAction:
     return GameAction(player_id, "play", {"card_ids": list(card_ids)})
@@ -153,3 +153,41 @@ def test_removal_after_game_over_keeps_last_action() -> None:
     state = make_state(players=[("p1", "A", ["c1"]), ("p2", "B", ["c2"])])
     done = rules.handle_action(state, play("p1", "c1"), DEFAULT_HOOKS)
     assert rules.remove_player(done, "p1").last_action == done.last_action
+
+
+# --- custom_state immutability (#69) ---------------------------------------------
+
+
+def test_custom_state_is_read_only_and_deep_frozen() -> None:
+    state = make_state(custom_state={"passed_player_ids": ["p2"], "nested": {"a": [1]}})
+    with pytest.raises(TypeError):
+        state.custom_state["x"] = 1  # type: ignore[index]
+    assert state.custom_state["passed_player_ids"] == ("p2",)
+    with pytest.raises(TypeError):
+        state.custom_state["nested"]["a"] = 2  # type: ignore[index]
+
+
+def test_with_custom_state_returns_a_new_state_and_keeps_the_old() -> None:
+    state = make_state(custom_state={"keep": 1})
+    updated = with_custom_state(state, {"passed_player_ids": ["p1"]})
+    assert dict(state.custom_state) == {"keep": 1}
+    assert dict(updated.custom_state) == {"keep": 1, "passed_player_ids": ("p1",)}
+
+
+def test_the_pipeline_never_changes_its_input_state() -> None:
+    state = make_state(
+        players=[("p1", "A", ["c1", "c2"]), ("p2", "B", ["c3"])],
+        custom_state={"passed_player_ids": []},
+    )
+    snapshot = (state.players, state.table, state.last_action, dict(state.custom_state))
+    rules.handle_action(state, play("p1", "c1"), DEFAULT_HOOKS)
+    with pytest.raises(InvalidActionError):
+        rules.handle_action(state, passing("p1"), DEFAULT_HOOKS)
+    assert (state.players, state.table, state.last_action, dict(state.custom_state)) == snapshot
+
+
+def test_game_action_payload_is_frozen() -> None:
+    action = play("p1", "c1")
+    with pytest.raises(TypeError):
+        action.payload["card_ids"] = ()  # type: ignore[index]
+    assert action.payload["card_ids"] == ("c1",)
