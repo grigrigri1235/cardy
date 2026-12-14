@@ -237,3 +237,21 @@ def test_setup_direct_call_type_and_player_entry_validation() -> None:
     for bad_players in malformed_or_blank_players:
         with pytest.raises(InvalidActionError):
             start_game(lobby, bad_players, random.Random(1))  # type: ignore[arg-type]
+
+
+def test_create_game_builds_cards_from_config_deck() -> None:
+    deck = [{"rank": "3", "suit": "hearts"}, {"rank": "4", "suit": "hearts"}] * 3
+    state = create_game(_cfg(deck=deck, deck_size=6, initial_hand_size=1))
+    assert [c.card_id for c in state.deck.cards] == [f"card-{i:03d}" for i in range(1, 7)]
+    assert [dict(c.attributes) for c in state.deck.cards] == deck
+
+
+def test_start_game_deals_attribute_cards_and_keeps_them_all() -> None:
+    deck = [{"rank": str(r), "suit": "hearts"} for r in range(3, 11)]
+    state = create_game(_cfg(deck=deck, deck_size=8, initial_hand_size=2))
+    started = start_game(state, [("p-1", "Alice"), ("p-2", "Bob")], random.Random(7))
+    dealt = [c for p in started.players for c in p.hand.cards]
+    assert all(c.attribute("suit") == "hearts" for c in dealt)
+    everything = dealt + list(started.deck.cards)
+    assert sorted(c.card_id for c in everything) == sorted(c.card_id for c in state.deck.cards)
+    assert hash(started) == hash(started)
