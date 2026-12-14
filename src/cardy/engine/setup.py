@@ -24,8 +24,9 @@ def create_game(config: GameConfig) -> GameState:
 
     - ``phase = GamePhase.LOBBY``
     - ``players = ()`` (players arrive in ``start_game``)
-    - ``deck``: exactly ``config.deck_size`` blank cards in a fixed, unshuffled
-      order, with unique non-numeric ids ``f"card-{i:03d}"`` for ``i`` from 1:
+    - ``deck``: exactly ``config.deck_size`` cards in a fixed, unshuffled
+      order (blank cards, or cards carrying the attributes of
+      ``config.deck[i - 1]`` when the config defines a deck), with unique non-numeric ids ``f"card-{i:03d}"`` for ``i`` from 1:
       ``"card-001"``, ``"card-002"``, ... (a deck over 999 cards continues
       with ``"card-1000"``)
     - an empty ``table``
@@ -34,7 +35,15 @@ def create_game(config: GameConfig) -> GameState:
     """
     if not isinstance(config, GameConfig):
         raise TypeError(f"config must be a GameConfig, got {type(config).__name__}.")
-    deck = Deck(tuple(Card(f"card-{i:03d}") for i in range(1, config.deck_size + 1)))
+    definitions = config.deck
+    if definitions is None:
+        cards = tuple(Card(f"card-{i:03d}") for i in range(1, config.deck_size + 1))
+    else:
+        cards = tuple(
+            Card(f"card-{i:03d}", definition)
+            for i, definition in enumerate(definitions, start=1)
+        )
+    deck = Deck(cards)
     return GameState(
         config=config,
         phase=GamePhase.LOBBY,
