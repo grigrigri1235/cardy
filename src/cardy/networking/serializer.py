@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from cardy.contracts.engine import (
+    CUSTOM_STATE_PASSED_PLAYERS,
     CardProtocol,
     EngineResult,
     GamePhase,
@@ -33,6 +34,30 @@ def serialize_card(card: CardProtocol) -> dict[str, Any]:
         if isinstance(candidate, Mapping) and "card_id" in candidate:
             return _ensure_json_serializable(dict(candidate))
     return _ensure_json_serializable({"card_id": card.card_id})
+
+
+def serialize_last_action(last_action: Any) -> dict[str, Any] | None:
+    """Serialize a ``LastAction`` (or ``None``) to a JSON-safe dictionary."""
+    if last_action is None:
+        return None
+    return _ensure_json_serializable(
+        {
+            "player_id": last_action.player_id,
+            "username": last_action.username,
+            "action_type": last_action.action_type,
+            "cards": [serialize_card(card) for card in last_action.cards],
+        }
+    )
+
+
+def _passed_player_ids(state: GameStateProtocol) -> frozenset[str]:
+    custom_state = getattr(state, "custom_state", None)
+    if not isinstance(custom_state, Mapping):
+        return frozenset()
+    raw = custom_state.get(CUSTOM_STATE_PASSED_PLAYERS)
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return frozenset()
+    return frozenset(item for item in raw if isinstance(item, str))
 
 
 def serialize_state_for_player(
@@ -63,6 +88,8 @@ def serialize_state_for_player(
     top_card_obj = state.table.top_card
     top_card = serialize_card(top_card_obj) if top_card_obj is not None else None
 
+    passed_ids = _passed_player_ids(state)
+
     payload: dict[str, Any] = {
         "phase": phase_value,
         "you": {
@@ -76,6 +103,7 @@ def serialize_state_for_player(
                 "username": player.username,
                 "card_count": len(player.hand),
                 "is_active": player.player_id == state.active_player_id,
+                "has_passed": player.player_id in passed_ids,
             }
             for player in state.players
         ],
@@ -86,6 +114,7 @@ def serialize_state_for_player(
             "top_card": top_card,
             "count": len(state.table.cards),
         },
+        "last_action": serialize_last_action(getattr(state, "last_action", None)),
     }
     return _ensure_json_serializable(payload)
 
@@ -132,6 +161,7 @@ def serialize_game_over(
 __all__ = [
     "serialize_card",
     "serialize_game_over",
+    "serialize_last_action",
     "serialize_state_for_player",
     "serialize_state_per_player",
 ]

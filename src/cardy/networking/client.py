@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 import logging
 import queue
 import socket
 import threading
 from typing import Any
 
+from cardy.contracts.engine import ACTION_PASS, ACTION_PLAY
 from cardy.protocol.framing import (
     DEFAULT_MAX_FRAME_BYTES,
     FrameReader,
@@ -320,6 +321,37 @@ class CardyClient:
         if not isinstance(card_id, str) or not card_id.strip():
             raise ClientValidationError("card_id must be a non-empty string.")
         self.send(MessageType.PLAY_CARD, {"card_id": card_id})
+
+    def send_action(self, action_type: str, payload: Mapping[str, Any] | None = None) -> None:
+        """Send an ``ACTION`` command with *action_type* and *payload* to the server."""
+        if not isinstance(action_type, str) or not action_type.strip():
+            raise ClientValidationError("action_type must be a non-empty string.")
+        if payload is None:
+            payload = {}
+        elif not isinstance(payload, Mapping):
+            raise ClientValidationError("payload must be a mapping.")
+        self.send(
+            MessageType.ACTION,
+            {"action_type": action_type, "payload": dict(payload)},
+        )
+
+    def send_play(self, card_ids: Sequence[str]) -> None:
+        """Send an ``ACTION`` play command for one or more *card_ids*."""
+        if isinstance(card_ids, (str, bytes)) or not isinstance(card_ids, Sequence):
+            raise ClientValidationError("card_ids must be a non-empty list of card id strings.")
+        ids = list(card_ids)
+        if not ids:
+            raise ClientValidationError("card_ids must not be empty.")
+        for cid in ids:
+            if not isinstance(cid, str) or not cid.strip():
+                raise ClientValidationError("card_ids must contain only non-empty strings.")
+        if len(set(ids)) != len(ids):
+            raise ClientValidationError("card_ids must not contain duplicates.")
+        self.send_action(ACTION_PLAY, {"card_ids": ids})
+
+    def send_pass(self) -> None:
+        """Send an ``ACTION`` pass command."""
+        self.send_action(ACTION_PASS, {})
 
     def receive(self, timeout: float | None = None) -> WireMessage | None:
         """Wait for and return the next incoming ``WireMessage``, or ``None`` on timeout/EOF."""

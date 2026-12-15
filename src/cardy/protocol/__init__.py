@@ -11,6 +11,8 @@ from cardy.protocol.framing import (
     send_message,
 )
 from cardy.protocol.messages import (
+    PLAYER_FIELD_HAS_PASSED,
+    STATE_FIELD_LAST_ACTION,
     MessageType,
     ProtocolMessageError,
     WireMessage,
@@ -19,6 +21,8 @@ from cardy.protocol.messages import (
 )
 
 __all__ = [
+    "PLAYER_FIELD_HAS_PASSED",
+    "STATE_FIELD_LAST_ACTION",
     "DEFAULT_MAX_FRAME_BYTES",
     "FrameReader",
     "FrameTooLargeError",
