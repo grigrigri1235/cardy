@@ -6,6 +6,9 @@ by a simple bot. Scripted scenarios put known hands into the engine first.
 
 from __future__ import annotations
 
+import json
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,10 @@ from cardy.contracts.errors import InvalidActionError, InvalidCardError, OutOfTu
 from cardy.engine.adapter import EngineAdapter, make_engine
 from cardy.engine.model import Card, make_state
 from cardy.games import president
+from cardy.networking import CardyClient
+from cardy.networking.shutdown import ShutdownMode
+from cardy.protocol.messages import MessageType, WireMessage
+from cardy.ui.start_screen import host_game, join_game
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "president.json"
 
@@ -273,3 +280,166 @@ def test_play_after_game_over_is_rejected() -> None:
     do_play(engine, "a", "2")
     with pytest.raises(InvalidActionError):
         engine.handle_action(pass_("b"))
+
+
+# --- real TCP: three clients play President to a win over ACTION ----------------
+
+TCP_SEED = 3
+_TIMEOUT = 5.0
+_ORDER = {rank: i for i, rank in enumerate(president.RANKS)}
+
+
+def _next(client: CardyClient, *wanted: MessageType) -> WireMessage:
+    """Wait for one of *wanted*; an unexpected ERROR fails the test."""
+    deadline = time.monotonic() + _TIMEOUT
+    while time.monotonic() < deadline:
+        msg = client.receive(timeout=max(0.05, deadline - time.monotonic()))
+        if msg is None:
+            continue
+        if msg.type in wanted:
+            return msg
+        if msg.type is MessageType.ERROR:
+            raise AssertionError(f"Unexpected ERROR for {client.username!r}: {msg.payload}")
+    raise AssertionError(f"Timed out waiting for {wanted} on {client.username!r}.")
+
+
+def _rank(card: dict[str, Any]) -> str:
+    return card["rank"]
+
+
+def _choose(hand: list[dict[str, Any]], top: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Lowest card that beats the table; a 2 only when nothing else does."""
+    normal = sorted((c for c in hand if _rank(c) != "2"), key=lambda c: _ORDER[_rank(c)])
+    twos = [c for c in hand if _rank(c) == "2"]
+    if top is None:
+        return (normal or twos)[0]
+    if _rank(top) != "2":
+        for card in normal:
+            if _ORDER[_rank(card)] >= _ORDER[_rank(top)]:
+                return card
+    return twos[0] if twos else None
+
+
+@pytest.fixture
+def table_of_three(tmp_path: Path) -> Iterator[tuple[list[CardyClient], dict[CardyClient, dict]]]:
+    data = GameConfig.from_json_file(CONFIG_PATH).to_dict()
+    data["shuffle_seed"] = TCP_SEED
+    config = tmp_path / "president.json"
+    config.write_text(json.dumps(data), encoding="utf-8")
+    host = host_game(
+        config,
+        "Hana",
+        engine_factory=make_engine,
+        shutdown_mode=ShutdownMode.KEEP_OPEN,
+        socket_timeout=0.05,
+    )
+    clients = [
+        host.client,
+        join_game(host.host, host.port, "Omar").client,
+        join_game(host.host, host.port, "Noa").client,
+    ]
+    try:
+        for c in clients:
+            while len(_next(c, MessageType.LOBBY_UPDATE).payload["players"]) != 3:
+                pass
+        clients[0].send_start_game()
+        states = {c: _next(c, MessageType.STATE_UPDATE).payload for c in clients}
+        yield clients, states
+    finally:
+        for c in clients:
+            c.close()
+        if host.server is not None:
+            host.server.stop()
+
+
+def test_three_clients_play_president_to_a_win_over_tcp(
+    table_of_three: tuple[list[CardyClient], dict[CardyClient, dict[str, Any]]],
+) -> None:
+    clients, states = table_of_three
+    by_id = {c.player_id: c for c in clients}
+
+    # Deal: 13 cards each, all different, every card has a string rank and suit.
+    dealt: set[str] = set()
+    for c in clients:
+        hand = states[c]["you"]["hand"]
+        assert len(hand) == 13
+        for card in hand:
+            assert isinstance(card["rank"], str) and isinstance(card["suit"], str)
+            dealt.add(card["card_id"])
+        assert [p["card_count"] for p in states[c]["players"]] == [13, 13, 13]
+    assert len(dealt) == 39
+    assert all(not p["has_passed"] for p in states[clients[0]]["players"])
+    assert states[clients[0]]["last_action"] is None
+
+    first = by_id[states[clients[0]]["active_player_id"]]
+    others = [c for c in clients if c is not first]
+
+    # Rejected moves come back as a unicast ERROR and change nothing.
+    others[0].send_pass()
+    assert _next(others[0], MessageType.ERROR).payload["code"] == "OUT_OF_TURN"
+    first.send_pass()
+    assert _next(first, MessageType.ERROR).payload["code"] == "INVALID_ACTION"
+    two_cards = [c["card_id"] for c in states[first]["you"]["hand"][:2]]
+    first.send_play(two_cards)
+    assert _next(first, MessageType.ERROR).payload["code"] == "INVALID_ACTION"
+
+    seen = {"pass": False, "has_passed": False, "reset": False, "two_clears": False, "low_card": False}
+    over: dict[str, Any] | None = None
+    for _ in range(400):
+        state = states[clients[0]]
+        actor = by_id[state["active_player_id"]]
+        mine = states[actor]
+        hand = mine["you"]["hand"]
+        top = mine["table"]["top_card"]
+
+        # Once: a card lower than the table is rejected as INVALID_CARD.
+        if not seen["low_card"] and top is not None and _rank(top) != "2":
+            low = [c for c in hand if _rank(c) != "2" and _ORDER[_rank(c)] < _ORDER[_rank(top)]]
+            if low:
+                actor.send_play([low[0]["card_id"]])
+                assert _next(actor, MessageType.ERROR).payload["code"] == "INVALID_CARD"
+                seen["low_card"] = True
+
+        card = _choose(hand, top)
+        if card is None:
+            actor.send_pass()
+        else:
+            actor.send_play([card["card_id"]])
+
+        replies = {c: _next(c, MessageType.STATE_UPDATE, MessageType.GAME_OVER) for c in clients}
+        if all(m.type is MessageType.GAME_OVER for m in replies.values()):
+            assert card is not None and len(hand) == 1
+            over = replies[actor].payload
+            assert {m.payload["winner_id"] for m in replies.values()} == {actor.player_id}
+            break
+        assert all(m.type is MessageType.STATE_UPDATE for m in replies.values())
+        states = {c: m.payload for c, m in replies.items()}
+
+        new = states[actor]
+        last = new["last_action"]
+        assert last["player_id"] == actor.player_id
+        if card is None:
+            assert last["action_type"] == "pass" and last["cards"] == []
+            seen["pass"] = True
+            if new["table"]["count"] == 0:
+                seen["reset"] = True
+                assert not any(p["has_passed"] for p in new["players"])
+            else:
+                assert next(
+                    p for p in new["players"] if p["player_id"] == actor.player_id
+                )["has_passed"]
+                seen["has_passed"] = True
+        else:
+            assert last["action_type"] == "play"
+            assert [c["card_id"] for c in last["cards"]] == [card["card_id"]]
+            assert last["cards"][0]["rank"] == card["rank"]
+            assert len(new["you"]["hand"]) == len(hand) - 1
+            if card["rank"] == "2":
+                assert new["table"]["count"] == 0 and new["table"]["top_card"] is None
+                assert new["active_player_id"] == actor.player_id
+                seen["two_clears"] = True
+
+    assert over is not None, "game did not finish"
+    assert over["reason"] == "empty_hand"
+    assert over["winner_username"] in {"Hana", "Omar", "Noa"}
+    assert seen == dict.fromkeys(seen, True)
