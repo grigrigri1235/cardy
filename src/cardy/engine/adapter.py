@@ -28,7 +28,13 @@ import random
 from collections.abc import Sequence
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import EngineResult, GamePhase, PlayCardAction
+from cardy.contracts.engine import (
+    ACTION_PLAY,
+    EngineResult,
+    GameAction,
+    GamePhase,
+    PlayCardAction,
+)
 from cardy.contracts.errors import InvalidActionError, PlayerNotFoundError
 
 # Import the modules, not the functions, so the functions are looked up at
@@ -73,14 +79,20 @@ class EngineAdapter:
         self._started = True
         return new_state
 
-    def handle_action(self, action: PlayCardAction) -> EngineResult:
-        """Play a card for ``action.player_id`` and report the outcome."""
+    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
+        """Play a card for ``action.player_id`` and report the outcome.
+
+        Accepts a ``PlayCardAction`` or a ``GameAction`` with ``action_type``
+        ``"play"`` and exactly one card id. Several card ids, ``"pass"`` and
+        unknown types raise ``InvalidActionError``.
+        """
         if not self._started:
             raise InvalidActionError(
                 f"Cannot play card while game is in phase {self._state.phase.value}."
             )
+        card_id = _single_card_id(action)
         previous = self._state
-        new_state = rules.play_card(previous, action.player_id, action.card_id)
+        new_state = rules.play_card(previous, action.player_id, card_id)
         self._state = new_state
         return _to_result(previous, new_state, reason_if_not_ended=None)
 
@@ -98,6 +110,22 @@ class EngineAdapter:
     def get_state(self) -> GameState:
         """Return the current state (an empty ``LOBBY`` state before the first start)."""
         return self._state
+
+
+def _single_card_id(action: PlayCardAction | GameAction) -> str:
+    """Return the one card id to play, or raise ``InvalidActionError``."""
+    if not isinstance(action, GameAction):
+        return action.card_id
+    if action.action_type != ACTION_PLAY:
+        raise InvalidActionError(
+            f"Unsupported action type '{action.action_type}' for this engine."
+        )
+    card_ids = action.payload.get("card_ids")
+    if not isinstance(card_ids, (list, tuple)) or len(card_ids) != 1:
+        raise InvalidActionError(
+            "This engine can only play exactly one card per action."
+        )
+    return card_ids[0]
 
 
 def _to_result(
