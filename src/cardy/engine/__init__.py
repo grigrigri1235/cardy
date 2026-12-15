@@ -5,7 +5,9 @@ Modules:
 - ``model``   - frozen data types (``Card``, ``Hand``, ``Player``, ``Table``,
   ``Deck``, ``GameState``).
 - ``setup``   - ``create_game`` and ``start_game`` (build the deck, shuffle, deal).
-- ``rules``   - ``play_card``, ``next_turn``, ``check_end``, ``remove_player``.
+- ``rules``   - ``handle_action`` (the hook pipeline), ``play_card``, ``next_turn``,
+  ``check_end``, ``remove_player``, ``remove_player_with_hooks``.
+- ``hooks``   - ``HookSet`` and ``DEFAULT_HOOKS`` (the Sprint 1 rules).
 - ``adapter`` - ``EngineAdapter`` and ``make_engine``: wrap the pure functions as a
   ``GameEngineProtocol`` for networking.
 

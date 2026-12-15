@@ -1,8 +1,15 @@
-"""Turns, playing a card, end conditions and player removal (owner: Itamar, #11 + #15).
+"""Turns, playing, passing, end conditions and player removal (owner: Itamar, #11 + #15).
 
-Day-1 contract stubs: the signatures and docstrings are agreed, the bodies are
-not written yet. All functions are pure: they never mutate *state*, they
-return a new ``GameState``, and they raise before producing anything.
+All functions are pure: they never mutate *state*, they return a new
+``GameState``, and they raise before producing anything.
+
+Actions run through one pipeline, ``handle_action(state, action, hooks)``:
+generic checks, then ``validate_action``, ``apply_action``, the
+``last_action`` and ``turn_number`` update, ``check_end`` and ``next_turn``.
+The five hooks (``cardy.engine.hooks.HookSet``) hold the game-specific rules.
+``play_card`` is the Sprint 1 entry point: it runs one card through that
+pipeline with ``DEFAULT_HOOKS``. ``remove_player_with_hooks`` does the same for
+disconnects.
 
 End reasons written to ``GameState.end_reason``:
 
