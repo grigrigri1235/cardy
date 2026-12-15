@@ -7,7 +7,10 @@ from typing import Any
 from cardy.contracts.engine import EngineResult, GamePhase, PlayCardAction
 from cardy.networking.serializer import serialize_game_over, serialize_state_for_player
 from cardy.ui.table_screen import (
+    format_card_label,
     extract_hand_card_ids,
+    extract_hand_labels,
+    is_ambiguous_card_label,
     format_error_notice,
     format_game_over_notice,
     format_table_screen,
@@ -345,3 +348,166 @@ def test_integration_with_real_serializer_and_fake_game_state() -> None:
     notice = format_game_over_notice(game_over_payload, local_player_id="p1")
     assert "YOU WIN! (Alice (p1))" in notice
     assert "Reason: empty_hand" in notice
+
+
+def test_format_card_label_rank_suit_and_fallbacks() -> None:
+    assert format_card_label({"card_id": "c1", "rank": "10", "suit": "spades"}) == "10S"
+    assert format_card_label({"card_id": "c2", "rank": "A", "suit": "hearts"}) == "AH"
+    assert format_card_label({"card_id": "card-001"}) == "card-001"
+    assert format_card_label({"card_id": "c3", "rank": "K"}) == "c3"
+    assert format_card_label({"card_id": "c4", "rank": 5, "suit": "clubs"}) == "c4"
+
+
+def test_format_table_screen_uses_rank_suit_labels_in_hand_and_top_card() -> None:
+    payload = _sample_state_payload(hand_ids=["c1", "c2"])
+    payload["you"]["hand"] = [
+        {"card_id": "c1", "rank": "10", "suit": "spades"},
+        {"card_id": "c2", "rank": "Q", "suit": "diamonds"},
+    ]
+    payload["table"]["top_card"] = {"card_id": "c9", "rank": "3", "suit": "clubs"}
+
+    rendered = format_table_screen(payload)
+
+    assert "  1. 10S" in rendered
+    assert "  2. QD" in rendered
+    assert "Top Card: 3C" in rendered
+    assert resolve_card_selection("2", extract_hand_card_ids(payload)) == "c2"
+    assert resolve_card_selection("c1", extract_hand_card_ids(payload)) == "c1"
+
+
+def test_last_action_line_none_play_and_pass() -> None:
+    payload = _sample_state_payload()
+    assert "Last Action: (none)" in format_table_screen(payload)
+
+    payload["last_action"] = None
+    assert "Last Action: (none)" in format_table_screen(payload)
+
+    payload["last_action"] = {
+        "player_id": "p1",
+        "username": "Alice",
+        "action_type": "play",
+        "cards": [{"card_id": "c1", "rank": "10", "suit": "spades"}],
+    }
+    assert "Last Action: Alice played 10S" in format_table_screen(payload)
+
+    payload["last_action"]["cards"].append(
+        {"card_id": "c2", "rank": "J", "suit": "hearts"}
+    )
+    assert "Last Action: Alice played 10S, JH" in format_table_screen(payload)
+
+    payload["last_action"] = {
+        "player_id": "p2",
+        "username": "Bob",
+        "action_type": "pass",
+        "cards": [],
+    }
+    assert "Last Action: Bob passed" in format_table_screen(payload)
+
+
+def test_last_action_line_sits_after_turn_line() -> None:
+    payload = _sample_state_payload()
+    lines = format_table_screen(payload).splitlines()
+    turn_idx = lines.index(">>> YOUR TURN <<<")
+    assert lines[turn_idx + 1] == "Last Action: (none)"
+
+
+def test_last_action_line_falls_back_to_player_name_lookup() -> None:
+    payload = _sample_state_payload()
+    payload["last_action"] = {"player_id": "p2", "action_type": "pass"}
+    assert "Last Action: Bob passed" in format_table_screen(payload)
+
+
+def test_passed_marker_shown_only_for_opponents_who_passed() -> None:
+    payload = _sample_state_payload(active_player_id="p1")
+    payload["players"][1]["has_passed"] = True
+    payload["players"][2]["has_passed"] = False
+    payload["players"][0]["has_passed"] = True  # local player: not listed
+
+    rendered = format_table_screen(payload)
+
+    assert "  - Bob (p2): 3 card(s) [PASSED]" in rendered
+    assert "  - Carol (p3): 1 card(s)" in rendered
+    assert "Carol (p3): 1 card(s) [PASSED]" not in rendered
+    assert rendered.count("[PASSED]") == 1
+
+
+def test_last_action_line_joins_several_mixed_cards() -> None:
+    payload = _sample_state_payload()
+    payload["last_action"] = {
+        "player_id": "p3",
+        "username": "Carol",
+        "action_type": "play",
+        "cards": [
+            {"card_id": "c1", "rank": "9", "suit": "hearts"},
+            {"card_id": "blank-1"},
+            {"card_id": "c3", "rank": "9", "suit": "spades"},
+        ],
+    }
+
+    assert "Last Action: Carol played 9H, blank-1, 9S" in format_table_screen(payload)
+
+
+def test_hand_and_top_card_mix_blank_and_attribute_cards() -> None:
+    payload = _sample_state_payload(hand_ids=["c1", "card-002", "c3"])
+    payload["you"]["hand"] = [
+        {"card_id": "c1", "rank": "A", "suit": "spades"},
+        {"card_id": "card-002"},
+        {"card_id": "c3", "rank": "2", "suit": "clubs"},
+    ]
+    payload["table"]["top_card"] = {"card_id": "card-009"}
+
+    rendered = format_table_screen(payload)
+
+    assert "  1. AS" in rendered
+    assert "  2. card-002" in rendered
+    assert "  3. 2C" in rendered
+    assert "Top Card: card-009" in rendered
+    hand_ids = extract_hand_card_ids(payload)
+    assert resolve_card_selection("2", hand_ids) == "card-002"
+    assert resolve_card_selection("card-002", hand_ids) == "card-002"
+
+
+def test_passed_markers_for_several_opponents_leave_local_line_unmarked() -> None:
+    payload = _sample_state_payload(local_id="p3", active_player_id="p3")
+    payload["players"][0]["has_passed"] = True
+    payload["players"][1]["has_passed"] = True
+
+    rendered = format_table_screen(payload)
+
+    assert "Alice (p1): 2 card(s) [PASSED]" in rendered
+    assert "Bob (p2): 3 card(s) [PASSED]" in rendered
+    assert rendered.count("[PASSED]") == 2
+
+
+def test_resolve_card_selection_accepts_label_case_insensitively() -> None:
+    hand = [
+        {"card_id": "c-1", "rank": "10", "suit": "spades"},
+        {"card_id": "c-2", "rank": "K", "suit": "hearts"},
+    ]
+    payload = {"you": {"hand": hand}}
+    ids = extract_hand_card_ids(payload)
+    labels = extract_hand_labels(payload)
+    assert labels == ["10S", "KH"]
+
+    assert resolve_card_selection("10S", ids, labels) == "c-1"
+    assert resolve_card_selection(" 10s ", ids, labels) == "c-1"
+    assert resolve_card_selection("kh", ids, labels) == "c-2"
+    assert resolve_card_selection("QH", ids, labels) is None
+    # Index and card_id still work with labels supplied
+    assert resolve_card_selection("2", ids, labels) == "c-2"
+    assert resolve_card_selection("c-1", ids, labels) == "c-1"
+    # Without labels, a label is not accepted
+    assert resolve_card_selection("10S", ids) is None
+
+
+def test_resolve_card_selection_rejects_ambiguous_label_but_index_works() -> None:
+    ids = ["c-1", "c-2", "c-3"]
+    labels = ["10S", "10S", "KH"]
+
+    assert resolve_card_selection("10s", ids, labels) is None
+    assert is_ambiguous_card_label("10s", labels) is True
+    assert is_ambiguous_card_label("KH", labels) is False
+    assert is_ambiguous_card_label("QH", labels) is False
+    assert resolve_card_selection("2", ids, labels) == "c-2"
+    assert resolve_card_selection("c-1", ids, labels) == "c-1"
+    assert resolve_card_selection("kh", ids, labels) == "c-3"
