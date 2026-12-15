@@ -414,6 +414,27 @@ def test_card_attributes_survive_in_hand_and_table() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, [False, False]),
+        ("p2", [False, False]),
+        (5, [False, False]),
+        ({"p2": 1}, [False, False]),
+        (["p2", 3, None], [False, True]),
+        ({"p2"}, [False, True]),
+        (frozenset({"p2"}), [False, True]),
+    ],
+)
+def test_malformed_passed_player_ids_are_ignored(raw: Any, expected: list[bool]) -> None:
+    state = _extended_state(
+        last_action=None,
+        custom_state=MappingProxyType({CUSTOM_STATE_PASSED_PLAYERS: raw}),
+    )
+    payload = serialize_state_for_player(state, "p1")
+    assert [p["has_passed"] for p in payload["players"]] == expected
+
+
 def test_payload_never_leaks_hidden_state() -> None:
     state = _extended_state(
         last_action=LastAction("p2", "Bob", ACTION_PASS),
