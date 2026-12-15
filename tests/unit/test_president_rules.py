@@ -462,3 +462,40 @@ def test_removal_in_other_phase_is_untouched() -> None:
     )
     new = remove(state, "p2")
     assert [p.player_id for p in new.players] == ["p1", "p3"]
+
+
+# --- #82 ------------------------------------------------------------------------
+
+
+def two_state(top_rank=None):
+    return make_state(
+        players=[
+            ("p1", "A", [card("a2", "2"), card("a1", "5")]),
+            ("p2", "B", [card("b1", "5"), card("b2", "6")]),
+        ],
+        table=[card("t", top_rank)] if top_rank else (),
+    )
+
+
+def test_two_is_legal_on_empty_table() -> None:
+    new = act(two_state(), play("p1", "a2"))
+    assert [c.card_id for c in new.players[0].hand.cards] == ["a1"]
+
+
+@pytest.mark.parametrize("top", ["3", "10", "A"])
+def test_two_is_legal_on_any_card(top) -> None:
+    new = act(two_state(top), play("p1", "a2"))
+    assert [c.card_id for c in new.players[0].hand.cards] == ["a1"]
+
+
+def test_two_in_a_multi_card_play_is_still_rejected() -> None:
+    with pytest.raises(InvalidActionError):
+        act(two_state("A"), play("p1", "a2", "a1"))
+
+
+def test_card_with_no_rank_is_still_rejected_next_to_a_two() -> None:
+    state = make_state(
+        players=[("p1", "A", [card("a2", "2"), "blank"]), ("p2", "B", [card("b1", "5")])]
+    )
+    with pytest.raises(InvalidCardError):
+        act(state, play("p1", "blank"))

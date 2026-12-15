@@ -24,6 +24,7 @@ from cardy.engine import rules
 from cardy.engine.model import GameState, clear_table, with_custom_state
 
 RANKS = ("3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
+SPECIAL_RANK = "2"
 CUSTOM_STATE_LAST_PLAY_PLAYER = "last_play_player_id"
 
 
@@ -39,7 +40,7 @@ def rank_value(card: Any) -> int:
 
 
 def validate_action(state: GameState, action: GameAction) -> None:
-    """Check a play (one card, equal or higher rank) or a pass (not on an empty table)."""
+    """Check a play (one card, equal or higher rank, a 2 always) or a pass (not on an empty table)."""
     if action.action_type == ACTION_PASS:
         if state.table.top_card is None:
             raise InvalidActionError("Cannot pass on an empty table.")
@@ -49,6 +50,8 @@ def validate_action(state: GameState, action: GameAction) -> None:
         raise InvalidActionError("Exactly one card must be played per turn.")
     player = _player(state, action.player_id)
     card = next(c for c in player.hand.cards if c.card_id == card_ids[0])
+    if card.attribute("rank") == SPECIAL_RANK:
+        return
     value = rank_value(card)
     top = state.table.top_card
     if top is not None and value < rank_value(top):
