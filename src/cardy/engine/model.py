@@ -21,8 +21,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
+from types import MappingProxyType
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import GamePhase
@@ -51,13 +52,50 @@ def _coerce_to_tuple(obj: object, field_name: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Card:
-    """A blank card, identified only by ``card_id``.
+    """A card, identified by ``card_id`` and optional config-defined attributes.
 
     Card ids are non-numeric strings such as ``"card-001"``. An all-digit id
     would clash with the console UI, which lets a player pick a card by index.
+
+    ``attributes`` holds string attributes such as ``{"rank": "10", "suit":
+    "spades"}``. It is copied into a read-only mapping, so later changes to the
+    caller's dict never reach the card. A blank card has no attributes.
+    ``to_dict()`` returns ``{"card_id": ..., **attributes}``.
     """
 
     card_id: str
+    attributes: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({}), hash=False
+    )
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.attributes, Mapping):
+            raise TypeError(
+                f"Card.attributes must be a mapping, not {type(self.attributes).__name__}."
+            )
+        copied = dict(self.attributes)
+        for key, value in copied.items():
+            if not isinstance(key, str) or not key:
+                raise TypeError(f"Card attribute names must be non-empty strings, got {key!r}.")
+            if key == "card_id":
+                raise ValueError("Card attributes must not use the name 'card_id'.")
+            if not isinstance(value, str):
+                raise TypeError(
+                    f"Card attribute '{key}' must be a string, not {type(value).__name__}."
+                )
+        object.__setattr__(self, "attributes", MappingProxyType(copied))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # mappingproxy cannot be pickled or deep-copied; rebuild from a plain dict.
+        return (Card, (self.card_id, dict(self.attributes)))
+
+    def attribute(self, name: str, default: str | None = None) -> str | None:
+        """Return the attribute *name*, or *default* when the card lacks it."""
+        return self.attributes.get(name, default)
+
+    def to_dict(self) -> dict[str, str]:
+        """Return a JSON-friendly dict: ``card_id`` plus every attribute."""
+        return {"card_id": self.card_id, **self.attributes}
 
 
 @dataclass(frozen=True, slots=True)
