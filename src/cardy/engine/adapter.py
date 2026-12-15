@@ -40,7 +40,7 @@ from cardy.contracts.errors import InvalidActionError, PlayerNotFoundError
 # Import the modules, not the functions, so the functions are looked up at
 # call time (tests replace them, and the stubs get replaced by real code).
 from cardy.engine import rules, setup
-from cardy.engine.hooks import DEFAULT_HOOKS
+from cardy.engine.hooks import load_hooks
 from cardy.engine.model import GameState
 
 REASON_PLAYER_DISCONNECTED = "player_disconnected"
@@ -62,10 +62,8 @@ class EngineAdapter:
                 f"config must be a GameConfig, got {type(config).__name__}."
             )
         self._config = config
-        # Hooks from the config are loaded in a later change; until then every
-        # config uses the Sprint 1 default set.
-        self._has_hooks = getattr(config, "hooks", None) is not None
-        self._hooks = DEFAULT_HOOKS
+        self._hooks = load_hooks(config)
+        self._has_hooks = bool(config.hooks)
         self._started = False
         self._state = GameState(config=config, phase=GamePhase.LOBBY)
 
