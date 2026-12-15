@@ -86,8 +86,27 @@ def check_end(state: GameState) -> GameState:
 
 
 def on_player_removed(before: GameState, after: GameState, player_id: str) -> GameState:
-    """Not handled yet: the generic removal is kept."""
-    return after
+    """Fix sub-round state after *player_id* left (#79).
+
+    The player leaves ``passed_player_ids``. If the game has fewer than two
+    players left, *after* is returned as is and ``check_end`` ends the game. If
+    the leaver was the holder, the holder becomes ``None``. Then the reset rule
+    runs. Without a reset, a passed player who holds the turn hands it to the
+    next player who has not passed.
+    """
+    if len(after.players) < 2:
+        return after
+    passed = tuple(i for i in _passed(after) if i != player_id)
+    updates: dict[str, Any] = {CUSTOM_STATE_PASSED_PLAYERS: passed}
+    if _holder(after) == player_id:
+        updates[CUSTOM_STATE_LAST_PLAY_PLAYER] = None
+    fixed = with_custom_state(after, updates)
+    reset = _reset_if_needed(fixed, player_id, before)
+    if reset is not fixed:
+        return reset
+    if fixed.active_player_id in passed:
+        return replace(fixed, active_player_id=_next_open(fixed, fixed.active_player_id))
+    return fixed
 
 
 # --- helpers -----------------------------------------------------------------
@@ -120,14 +139,29 @@ def _next_open(state: GameState, anchor_id: str) -> str:
     return ids[(start + 1) % len(ids)]
 
 
-def _reset_if_needed(state: GameState, anchor_id: str) -> GameState:
+def _seat_after(order: GameState, anchor_id: str, present: list[str]) -> str:
+    """The first player after *anchor_id* in *order*'s seating who is in *present*."""
+    seats = [p.player_id for p in order.players]
+    start = seats.index(anchor_id)
+    for step in range(1, len(seats) + 1):
+        candidate = seats[(start + step) % len(seats)]
+        if candidate in present:
+            return candidate
+    return present[0]
+
+
+def _reset_if_needed(
+    state: GameState, anchor_id: str, seat_order: GameState | None = None
+) -> GameState:
     """Apply the sub-round reset rule.
 
     Reset when every player other than the holder has passed, or, with no
     holder, when at most one player has not passed. A reset clears the table,
     the passed list and the holder, and makes the leader the active player.
     The leader is the holder if still in the game, else the one player who has
-    not passed, else the next seat after *anchor_id*.
+    not passed, else the next seat after *anchor_id*. *seat_order* is the state
+    whose seating gives "next seat" when *anchor_id* has already left.
+    Returns *state* itself when no reset is needed.
     """
     holder = _holder(state)
     passed = set(_passed(state))
@@ -141,7 +175,7 @@ def _reset_if_needed(state: GameState, anchor_id: str) -> GameState:
     else:
         if len(waiting) > 1:
             return state
-        leader = waiting[0] if waiting else ids[(ids.index(anchor_id) + 1) % len(ids)]
+        leader = waiting[0] if waiting else _seat_after(seat_order or state, anchor_id, ids)
     reset = with_custom_state(
         clear_table(state),
         {CUSTOM_STATE_PASSED_PLAYERS: (), CUSTOM_STATE_LAST_PLAY_PLAYER: None},

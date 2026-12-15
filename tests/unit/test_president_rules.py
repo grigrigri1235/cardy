@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from cardy.contracts import GameAction
+from cardy.contracts import GameAction, GamePhase
 from cardy.contracts.errors import InvalidActionError, InvalidCardError, OutOfTurnError
 from cardy.engine import rules
 from cardy.engine.hooks import HookSet
@@ -291,3 +291,174 @@ def test_reset_rule_everyone_passed_without_holder_uses_next_seat() -> None:
     )
     new = president._reset_if_needed(state, "p2")
     assert new.active_player_id == "p3"
+
+
+# --- #79 ------------------------------------------------------------------------
+
+
+def remove(state, player_id):
+    return rules.remove_player_with_hooks(state, player_id, HOOKS)
+
+
+def sub_round(players, table, passed_ids=(), holder=None, active=None):
+    return make_state(
+        players=players,
+        table=table,
+        active_player_id=active,
+        custom_state={"passed_player_ids": tuple(passed_ids), "last_play_player_id": holder},
+    )
+
+
+def hand3(prefix):
+    return [card(f"{prefix}1", "5"), card(f"{prefix}2", "9")]
+
+
+def test_disconnect_of_passed_player_drops_them_from_passed_list() -> None:
+    state = sub_round(
+        [("p1", "A", hand3("a")), ("p2", "B", hand3("b")), ("p3", "C", hand3("c"))],
+        [card("t", "7")],
+        passed_ids=("p2",),
+        holder="p1",
+        active="p3",
+    )
+    new = remove(state, "p2")
+    assert passed(new) == ()
+    assert new.active_player_id == "p3"
+    assert new.table.top_card.card_id == "t"
+
+
+def test_disconnect_of_active_player_skips_to_non_passed_player() -> None:
+    state = sub_round(
+        [
+            ("p1", "A", hand3("a")),
+            ("p2", "B", hand3("b")),
+            ("p3", "C", hand3("c")),
+            ("p4", "D", hand3("d")),
+        ],
+        [card("t", "7")],
+        passed_ids=("p3",),
+        holder="p1",
+        active="p2",
+    )
+    new = remove(state, "p2")
+    assert new.active_player_id == "p4"
+    assert passed(new) == ("p3",)
+
+
+def test_disconnect_of_active_player_wraps_past_passed_players() -> None:
+    state = sub_round(
+        [("p1", "A", hand3("a")), ("p2", "B", hand3("b")), ("p3", "C", hand3("c"))],
+        [card("t", "7")],
+        passed_ids=("p1",),
+        holder="p2",
+        active="p3",
+    )
+    new = remove(state, "p3")
+    # p1 passed and p2 is the holder with no one else open: sub-round resets.
+    assert new.active_player_id == "p2"
+    assert new.table.cards == ()
+    assert passed(new) == ()
+
+
+def test_holder_disconnects_others_still_open_clears_holder_keeps_table() -> None:
+    state = sub_round(
+        [("p1", "A", hand3("a")), ("p2", "B", hand3("b")), ("p3", "C", hand3("c"))],
+        [card("t", "7")],
+        holder="p1",
+        active="p2",
+    )
+    new = remove(state, "p1")
+    assert new.custom_state["last_play_player_id"] is None
+    assert new.table.top_card.card_id == "t"
+    assert new.active_player_id == "p2"
+    assert new.phase is GamePhase.PLAYING
+
+
+def test_holder_disconnects_one_non_passed_player_left_leads_new_sub_round() -> None:
+    state = sub_round(
+        [
+            ("p1", "A", hand3("a")),
+            ("p2", "B", hand3("b")),
+            ("p3", "C", hand3("c")),
+            ("p4", "D", hand3("d")),
+        ],
+        [card("t", "7")],
+        passed_ids=("p2", "p3"),
+        holder="p1",
+        active="p4",
+    )
+    new = remove(state, "p1")
+    assert new.table.cards == ()
+    assert passed(new) == ()
+    assert new.custom_state["last_play_player_id"] is None
+    assert new.active_player_id == "p4"
+
+
+def test_holder_disconnects_everyone_else_passed_next_seat_leads() -> None:
+    state = sub_round(
+        [("p1", "A", hand3("a")), ("p2", "B", hand3("b")), ("p3", "C", hand3("c"))],
+        [card("t", "7")],
+        passed_ids=("p2", "p3"),
+        holder="p1",
+        active="p1",
+    )
+    # p1 is the holder and active but everyone else passed: only reachable if a
+    # reset was missed. Removal still resolves it by the seat rule.
+    new = remove(state, "p1")
+    assert new.table.cards == ()
+    assert new.active_player_id == "p2"
+    assert passed(new) == ()
+
+
+def test_non_holder_disconnect_leaves_only_holder_open_resets_to_holder() -> None:
+    state = sub_round(
+        [("p1", "A", hand3("a")), ("p2", "B", hand3("b")), ("p3", "C", hand3("c"))],
+        [card("t", "7")],
+        passed_ids=("p2",),
+        holder="p1",
+        active="p3",
+    )
+    new = remove(state, "p3")
+    assert new.table.cards == ()
+    assert passed(new) == ()
+    assert new.active_player_id == "p1"
+    assert new.custom_state["last_play_player_id"] is None
+
+
+def test_disconnect_down_to_one_player_ends_game() -> None:
+    state = sub_round(
+        [("p1", "A", hand3("a")), ("p2", "B", hand3("b"))],
+        [card("t", "7")],
+        holder="p1",
+        active="p2",
+    )
+    new = remove(state, "p2")
+    assert new.phase is GamePhase.FINISHED
+    assert new.end_reason == "insufficient_players"
+    assert new.winner_id == "p1"
+
+
+def test_disconnect_with_empty_hand_player_left_still_detects_empty_hand_win() -> None:
+    state = make_state(
+        players=[
+            ("p1", "A", [card("a1", "5")]),
+            ("p2", "B", hand3("b")),
+            ("p3", "C", hand3("c")),
+        ],
+        active_player_id="p1",
+    )
+    after = remove(state, "p3")
+    assert after.phase is GamePhase.PLAYING
+    won = act(after, play("p1", "a1"))
+    assert won.winner_id == "p1"
+    assert won.end_reason == "empty_hand"
+    assert won.active_player_id is None
+
+
+def test_removal_in_other_phase_is_untouched() -> None:
+    state = make_state(
+        players=[("p1", "A", hand3("a")), ("p2", "B", hand3("b")), ("p3", "C", hand3("c"))],
+        phase=GamePhase.LOBBY,
+    )
+    new = remove(state, "p2")
+    assert [p.player_id for p in new.players] == ["p1", "p3"]
