@@ -1,8 +1,15 @@
-"""Turns, playing a card, end conditions and player removal (owner: Itamar, #11 + #15).
+"""Turns, playing, passing, end conditions and player removal (owner: Itamar, #11 + #15).
 
-Day-1 contract stubs: the signatures and docstrings are agreed, the bodies are
-not written yet. All functions are pure: they never mutate *state*, they
-return a new ``GameState``, and they raise before producing anything.
+All functions are pure: they never mutate *state*, they return a new
+``GameState``, and they raise before producing anything.
+
+Actions run through one pipeline, ``handle_action(state, action, hooks)``:
+generic checks, then ``validate_action``, ``apply_action``, the
+``last_action`` and ``turn_number`` update, ``check_end`` and ``next_turn``.
+The five hooks (``cardy.engine.hooks.HookSet``) hold the game-specific rules.
+``play_card`` is the Sprint 1 entry point: it runs one card through that
+pipeline with ``DEFAULT_HOOKS``. ``remove_player_with_hooks`` does the same for
+disconnects.
 
 End reasons written to ``GameState.end_reason``:
 
@@ -20,7 +27,13 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from cardy.contracts.engine import ACTION_PASS, ACTION_PLAY, GameAction, GamePhase
+from cardy.contracts.engine import (
+    ACTION_PASS,
+    ACTION_PLAY,
+    GameAction,
+    GamePhase,
+    LastAction,
+)
 from cardy.contracts.errors import (
     InvalidActionError,
     InvalidCardError,
@@ -114,7 +127,9 @@ def handle_action(state: GameState, action: GameAction, hooks: HookSet) -> GameS
        are all in the hand -> ``InvalidCardError``.
     2. ``hooks.validate_action`` (raises for an illegal move).
     3. ``hooks.apply_action`` (moves cards, updates ``custom_state``).
-    4. ``turn_number`` grows by 1 for a ``play``. A pass does not count.
+    4. ``last_action`` is set to a ``LastAction`` for this action (the played
+       cards in order, empty for a pass). ``turn_number`` grows by 1 for a
+       ``play``. A pass does not count.
     5. ``hooks.check_end``. Only if the game is still ``PLAYING``:
        ``hooks.next_turn``.
 
@@ -136,12 +151,27 @@ def handle_action(state: GameState, action: GameAction, hooks: HookSet) -> GameS
 
     hooks.validate_action(state, action)
     applied = hooks.apply_action(state, action)
+    applied = replace(applied, last_action=_last_action(state, action))
     if action.action_type == ACTION_PLAY:
         applied = replace(applied, turn_number=applied.turn_number + 1)
     checked = hooks.check_end(applied)
     if checked.phase is GamePhase.PLAYING:
         return hooks.next_turn(checked, action)
     return checked
+
+
+def _last_action(before: GameState, action: GameAction) -> LastAction:
+    """Build the public record of *action*, using the hand from *before*.
+
+    Cards come from the state before the hooks ran, so the record stays right
+    even if ``apply_action`` cleared the table (a sub-round reset).
+    """
+    player = before.players[_player_index(before, action.player_id)]
+    cards: tuple[Card, ...] = ()
+    if action.action_type == ACTION_PLAY:
+        by_id = {card.card_id: card for card in player.hand.cards}
+        cards = tuple(by_id[card_id] for card_id in action.payload["card_ids"])
+    return LastAction(player.player_id, player.username, action.action_type, cards)
 
 
 def _check_play_cards(player: Player, action: GameAction) -> None:
@@ -284,6 +314,9 @@ def remove_player(state: GameState, player_id: str) -> GameState:
        ``active_player_id = None``.
 
     In any other phase only the player is removed; nothing else changes.
+
+    While ``PLAYING``, ``last_action`` is cleared if the removed player made
+    it. Otherwise it is kept.
     """
     updated = _remove_generic(state, player_id)
     if state.phase is not GamePhase.PLAYING:
@@ -315,6 +348,10 @@ def _remove_generic(state: GameState, player_id: str) -> GameState:
     if state.phase is not GamePhase.PLAYING:
         return replace(state, players=new_players)
 
+    last_action = state.last_action
+    if last_action is not None and last_action.player_id == player_id:
+        # The record names a player who left the game, so drop it.
+        last_action = None
     if state.active_player_id == player_id:
         new_active = (
             new_players[player_idx % len(new_players)].player_id
@@ -323,7 +360,12 @@ def _remove_generic(state: GameState, player_id: str) -> GameState:
         )
     else:
         new_active = state.active_player_id
-    return replace(state, players=new_players, active_player_id=new_active)
+    return replace(
+        state,
+        players=new_players,
+        active_player_id=new_active,
+        last_action=last_action,
+    )
 
 
 __all__ = [

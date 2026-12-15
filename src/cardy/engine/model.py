@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 from types import MappingProxyType
 
@@ -147,6 +147,19 @@ class Deck:
         return len(self.cards)
 
 
+def _thaw(value: Any) -> Any:
+    """Turn frozen mappings and tuples back into plain dicts and lists."""
+    if isinstance(value, Mapping):
+        return {k: _thaw(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(v) for v in value]
+    return value
+
+
+def _rebuild_game_state(values: dict[str, Any]) -> GameState:
+    return GameState(**values)
+
+
 @dataclass(frozen=True, slots=True)
 class GameState:
     """Complete, immutable snapshot of one game.
@@ -184,6 +197,13 @@ class GameState:
         default_factory=lambda: freeze_custom_state({}), hash=False
     )
     last_action: LastAction | None = None
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # mappingproxy cannot be pickled or deep-copied; rebuild custom_state
+        # from plain containers (the constructor freezes it again).
+        values = {f.name: getattr(self, f.name) for f in fields(self)}
+        values["custom_state"] = _thaw(self.custom_state)
+        return (_rebuild_game_state, (values,))
 
     def __post_init__(self) -> None:
         _coerce_to_tuple(self, "players")

@@ -22,7 +22,13 @@ def validate_action(state: GameState, action: GameAction) -> None:
 
 
 def apply_action(state: GameState, action: GameAction) -> GameState:
-    """Move the one played card from the hand to the table."""
+    """Move the one played card from the hand to the table.
+
+    A pass has no cards, so it leaves the state unchanged. The default
+    validate_action rejects it, but a config may override that.
+    """
+    if action.action_type == ACTION_PASS:
+        return state
     return rules.move_cards_to_table(state, action.player_id, action.payload["card_ids"])
 
 

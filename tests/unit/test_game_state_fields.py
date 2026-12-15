@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import pickle
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
@@ -90,3 +92,34 @@ def test_last_action_recorded_fields() -> None:
     assert (state.last_action.player_id, state.last_action.username) == ("player-1", "Alice")
     assert state.last_action.action_type == "pass"
     assert state.last_action.cards == ()
+
+
+def _rich_state() -> GameState:
+    state = make_state(
+        custom_state={
+            CUSTOM_STATE_PASSED_PLAYERS: ["player-2"],
+            "nested": {"a": [1, {"b": 2}]},
+            "last_play_player_id": None,
+        },
+        last_action=LastAction("player-1", "Alice", "play", (Card("card-001"),)),
+    )
+    return state
+
+
+def test_game_state_deepcopy_and_pickle_round_trip() -> None:
+    state = _rich_state()
+    for clone in (copy.deepcopy(state), pickle.loads(pickle.dumps(state))):
+        assert clone == state
+        assert hash(clone) == hash(state)
+        assert clone.last_action == state.last_action
+        assert clone.custom_state[CUSTOM_STATE_PASSED_PLAYERS] == ("player-2",)
+        assert clone.custom_state["nested"]["a"][1]["b"] == 2
+        with pytest.raises(TypeError):
+            clone.custom_state["x"] = 1  # type: ignore[index]
+
+
+def test_game_state_without_custom_state_round_trips() -> None:
+    state = make_state()
+    clone = pickle.loads(pickle.dumps(state))
+    assert clone == state
+    assert dict(clone.custom_state) == {}

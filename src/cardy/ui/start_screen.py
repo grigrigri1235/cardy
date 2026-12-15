@@ -386,7 +386,13 @@ def _run_host_flow(
                 connect_timeout=connect_timeout,
                 on_server_started=_announce_server,
             )
-        except (StartScreenError, ClientError, ValueError, OSError) as exc:
+        except (
+            StartScreenError,
+            ClientError,
+            InvalidConfigError,
+            ValueError,
+            OSError,
+        ) as exc:
             output_fn(f"Error starting host session: {exc}")
 
 
