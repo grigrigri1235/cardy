@@ -118,6 +118,68 @@ Follow the interactive prompts:
 
 ---
 
+## Playing President
+
+Cardy ships a President ruleset in [`configs/president.json`](configs/president.json). It uses a 52-card deck with 13 cards per player and 2 to 4 players. The rules are in `src/cardy/games/president.py`.
+
+### Host and join
+
+1. From the repository root, start `cardy` and choose `1` (**Host a game**).
+2. At the config prompt, enter `configs/president.json`. Cardy prints `Loaded config 'president' (players: 2-4, deck: 52, hand: 13).`
+3. Enter a username, then the bind host and port as in [Running the MVP](#running-the-mvp). Pass `--bind-port 5000` to `cardy` to make a fixed port the default at that prompt.
+4. Note the printed `join address: <host>:<port>`.
+5. The other players run `cardy`, choose `2` (**Join a game**), and enter the host, the port and a username.
+6. When at least 2 players are in the lobby, the host enters `start`.
+
+### Your turn
+
+The table screen shows your hand as numbered cards. Each card is a rank and the first letter of its suit: `10S` is the ten of spades, `QH` the queen of hearts, `4D` the four of diamonds, `6C` the six of clubs.
+
+On your turn the prompt accepts:
+
+- a card number, such as `3`;
+- a card label, such as `10S` (upper or lower case). If two cards in your hand share a label, Cardy asks you to use the number instead;
+- a card id, such as `card-018`;
+- `pass`;
+- `q` to quit.
+
+An illegal move prints an error such as `[ERROR:INVALID_ACTION] Cannot pass on an empty table.` and you are asked again.
+
+### What the screen shows
+
+```text
+==================== TABLE ====================
+Player: Alice (player-1) | Phase: PLAYING
+>>> YOUR TURN <<<
+Last Action: Cara passed
+Table Pile: 2 card(s) | Top Card: 7H
+Opponents:
+  - Bob (player-2): 1 card(s)
+  - Cara (player-3): 2 card(s) [PASSED]
+Your Hand (1):
+  1. 2S
+===============================================
+```
+
+- `Last Action:` shows the most recent play or pass, for example `Alice played 6D` or `Cara passed`. It reads `(none)` before the first move.
+- `[PASSED]` marks a player who passed and sits out until the table is cleared.
+- `[ACTIVE]` marks the player whose turn it is.
+- `Top Card:` is the last card played, or `(empty)` when the table is clear.
+
+### Rules
+
+- You play exactly one card per turn.
+- Ranks go `3 < 4 < 5 < 6 < 7 < 8 < 9 < 10 < J < Q < K < A`. A card must have the same rank as the top card or a higher one.
+- A `2` can be played on anything. It clears the table, and the same player plays again.
+- You may play on an empty table with any card. You cannot pass on an empty table.
+- You may pass on a non-empty table. After passing you skip turns until the table is cleared.
+- When every player except the one who made the last play has passed, the table is cleared and that player leads the next sub-round.
+- The first player to empty their hand wins. If a `2` is the last card, the game ends at once.
+
+Not implemented: playing several cards at once, President/Scum roles, and card exchange between rounds.
+
+---
+
 ## Configuration (`configs/sample.json`)
 
 ```json
