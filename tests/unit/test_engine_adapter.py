@@ -283,24 +283,23 @@ def test_game_action_play_with_one_card_calls_play_card(
     assert engine.get_state() is result.state
 
 
-@pytest.mark.parametrize(
-    "action_type,payload",
-    [
-        (ACTION_PLAY, {"card_ids": ["card-001", "card-002"]}),
-        (ACTION_PASS, {}),
-        ("shuffle", {}),
-    ],
-)
+@pytest.mark.parametrize("kind", ["two_cards", "pass", "shuffle"])
 def test_game_action_unsupported_raises_invalid_action_and_keeps_state(
-    fakes: FakeEngineFunctions, action_type: str, payload: dict[str, Any]
+    fakes: FakeEngineFunctions, kind: str
 ) -> None:
     engine = make_engine(_config())
     started = engine.start_game(ROUND_ONE)
     player_id, _ = _active_card(started)
+    held = _hands(started)[player_id]
+    action = {
+        "two_cards": GameAction(player_id, ACTION_PLAY, {"card_ids": held[:2]}),
+        "pass": GameAction(player_id, ACTION_PASS, {}),
+        "shuffle": GameAction(player_id, "shuffle", {}),
+    }[kind]
     calls_before = len(fakes.calls)
 
     with pytest.raises(InvalidActionError):
-        engine.handle_action(GameAction(player_id, action_type, payload))
+        engine.handle_action(action)
 
     assert engine.get_state() is started
     assert len(fakes.calls) == calls_before
