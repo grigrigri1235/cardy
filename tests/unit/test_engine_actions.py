@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from cardy.contracts import GameAction, GamePhase
 from cardy.contracts.config import GameConfig
 from cardy.contracts.errors import InvalidActionError, OutOfTurnError
+from cardy.engine import rules
 from cardy.engine.adapter import make_engine
+from cardy.engine.hooks import DEFAULT_HOOKS
+from cardy.engine.model import clear_table, make_state
+
+def play(player_id: str, *card_ids: str) -> GameAction:
+    return GameAction(player_id, "play", {"card_ids": list(card_ids)})
+
+
+def passing(player_id: str) -> GameAction:
+    return GameAction(player_id, "pass", {})
+
 
 PLAYERS = [("p1", "Ann"), ("p2", "Ben"), ("p3", "Cy")]
 
@@ -60,3 +73,83 @@ def test_before_start_any_action_is_invalid() -> None:
     with pytest.raises(InvalidActionError):
         engine.handle_action(GameAction("p1", "pass", {}))
     assert engine.get_state().phase is GamePhase.LOBBY
+
+
+# --- last_action (#68) ---------------------------------------------------------
+
+
+def test_last_action_starts_empty() -> None:
+    assert _engine().get_state().last_action is None
+
+
+def test_play_records_player_username_type_and_cards() -> None:
+    engine = _engine()
+    card = _hand(engine, "p1")[1]
+    last = engine.handle_action(GameAction("p1", "play", {"card_ids": [card]})).state.last_action
+    assert (last.player_id, last.username, last.action_type) == ("p1", "Ann", "play")
+    assert [c.card_id for c in last.cards] == [card]
+
+
+def test_rejected_action_keeps_last_action() -> None:
+    engine = _engine()
+    engine.handle_action(GameAction("p1", "play", {"card_ids": [_hand(engine, "p1")[0]]}))
+    before = engine.get_state()
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(GameAction("p2", "pass", {}))
+    assert engine.get_state() is before
+    assert engine.get_state().last_action.player_id == "p1"
+
+
+def test_winning_play_keeps_last_action_on_finished_state() -> None:
+    state = make_state(players=[("p1", "Ann", ["c1"]), ("p2", "Ben", ["c2", "c3"])])
+    done = rules.handle_action(state, play("p1", "c1"), DEFAULT_HOOKS)
+    assert done.phase is GamePhase.FINISHED
+    assert done.last_action.player_id == "p1"
+
+
+def test_pass_and_multi_card_play_record_with_custom_hooks() -> None:
+    state = make_state(players=[("p1", "Ann", ["c1", "c2", "c3"]), ("p2", "Ben", ["c4"])])
+    def apply(s, a):
+        if a.action_type == "pass":
+            return s
+        return rules.move_cards_to_table(s, a.player_id, a.payload["card_ids"])
+
+    hooks = replace(DEFAULT_HOOKS, validate_action=lambda s, a: None, apply_action=apply)
+    played = rules.handle_action(state, play("p1", "c3", "c1"), hooks)
+    assert [c.card_id for c in played.last_action.cards] == ["c3", "c1"]
+    passed = rules.handle_action(played, passing("p2"), hooks)
+    assert (passed.last_action.player_id, passed.last_action.action_type) == ("p2", "pass")
+    assert passed.last_action.cards == ()
+    assert passed.turn_number == played.turn_number
+
+
+def test_last_action_survives_a_sub_round_reset_in_apply_action() -> None:
+    state = make_state(players=[("p1", "Ann", ["c1", "c2"]), ("p2", "Ben", ["c3"])])
+
+    def reset_apply(s, a):
+        return clear_table(rules.move_cards_to_table(s, a.player_id, a.payload["card_ids"]))
+
+    hooks = replace(DEFAULT_HOOKS, apply_action=reset_apply)
+    after = rules.handle_action(state, play("p1", "c1"), hooks)
+    assert after.table.cards == ()
+    assert [c.card_id for c in after.last_action.cards] == ["c1"]
+
+
+def test_removing_the_last_actor_clears_last_action() -> None:
+    state = make_state(players=[("p1", "A", ["c1", "c2"]), ("p2", "B", ["c3"]), ("p3", "C", ["c4"])])
+    played = rules.handle_action(state, play("p1", "c1"), DEFAULT_HOOKS)
+    assert rules.remove_player(played, "p1").last_action is None
+    assert rules.remove_player_with_hooks(played, "p1", DEFAULT_HOOKS).last_action is None
+
+
+def test_removing_another_player_keeps_last_action() -> None:
+    state = make_state(players=[("p1", "A", ["c1", "c2"]), ("p2", "B", ["c3"]), ("p3", "C", ["c4"])])
+    played = rules.handle_action(state, play("p1", "c1"), DEFAULT_HOOKS)
+    assert rules.remove_player(played, "p3").last_action == played.last_action
+    assert rules.remove_player_with_hooks(played, "p3", DEFAULT_HOOKS).last_action == played.last_action
+
+
+def test_removal_after_game_over_keeps_last_action() -> None:
+    state = make_state(players=[("p1", "A", ["c1"]), ("p2", "B", ["c2"])])
+    done = rules.handle_action(state, play("p1", "c1"), DEFAULT_HOOKS)
+    assert rules.remove_player(done, "p1").last_action == done.last_action
