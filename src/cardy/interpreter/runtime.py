@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from cardy.contracts.config import GameConfig
-from cardy.engine.model import GameState
+from cardy.engine.model import Card, GameState
 from cardy.interpreter.errors import (
     EffectError,
     ExpressionEvalError,
@@ -227,6 +227,27 @@ class BlockRun:
         if not isinstance(raw, str) or (choices and raw not in choices):
             raise self.fail(f"bad name {raw!r}", argument)
         return raw
+
+    def flag(self, argument: str) -> bool:
+        """The bool of a ``bool`` argument."""
+        raw = self._raw(argument)
+        if not isinstance(raw, bool):
+            raise self.fail("needs true or false", argument)
+        return raw
+
+    def passes(self, argument: str, card: Card) -> bool:
+        """An ``expr`` argument that tests *card*, known to it as ``card``."""
+        path = f"{self._path}.{argument}"
+        result = self._interpreter.evaluate(
+            self._raw(argument),
+            self.state,
+            names={**self._names, "card": card},
+            removed_seat=self._removed_seat,
+            path=path,
+        )
+        if not isinstance(result, bool):
+            raise ExpressionEvalError(f"'{argument}' needs true or false", path=path)
+        return result
 
     def player_index(self) -> int:
         """The seat of the ``player`` argument."""

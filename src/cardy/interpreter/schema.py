@@ -411,6 +411,9 @@ class _Checker:
             if declared is not None and name not in self.rules.get(declared, {}):
                 raise _fault(path, f"'{name}' is not declared in rules.{declared}")
             return
+        if argument.kind == "bool":
+            _typed(value, bool, path)
+            return
         if key == "where":
             scope = replace(scope, names={**scope.names, "card": "card"})
         node = self._expression(value, path, scope, argument.result)
