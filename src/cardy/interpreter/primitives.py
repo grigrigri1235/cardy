@@ -123,7 +123,7 @@ def _clear_pile(run: BlockRun) -> None:
 
 def _set_var(run: BlockRun) -> None:
     name = run.name("name")
-    if name not in run.rules.get("vars", {}):
+    if name not in run.rules.get("initial_vars", {}):
         raise run.fail(f"unknown variable '{name}'", "name")
     value = run.value("value")
     if value is not None and not isinstance(value, (bool, int, str)):
@@ -238,14 +238,12 @@ def _set_turn(run: BlockRun) -> None:
 
 
 def _advance_turn(run: BlockRun) -> None:
-    count = run.value("count")
-    if type(count) is not int or count < 1:
-        raise run.fail("needs an int of at least 1", "count")
+    steps = _at_least(run, "steps", 1)
     if run.given("skip_tagged"):
         skip_tagged = run.name("skip_tagged")
     else:
-        skip_tagged = run.rules.get("turn", {}).get("skip_tagged")
-    run.plan = TurnPlan("advance", count, skip_tagged)
+        skip_tagged = run.rules.get("turn_order", {}).get("skip_tagged")
+    run.plan = TurnPlan("advance", steps, skip_tagged)
 
 
 def _skip_turns(run: BlockRun) -> None:
@@ -254,7 +252,7 @@ def _skip_turns(run: BlockRun) -> None:
     if plan is not None and plan.mode == "advance":
         run.plan = replace(plan, steps=plan.steps + count)
     else:
-        skip_tagged = run.rules.get("turn", {}).get("skip_tagged")
+        skip_tagged = run.rules.get("turn_order", {}).get("skip_tagged")
         run.plan = TurnPlan("advance", 1 + count, skip_tagged)
 
 
@@ -275,13 +273,9 @@ def _request_choice(run: BlockRun) -> None:
     if run.state.pending_choice is not None:
         raise run.fail("a choice is already requested", "choice_id")
     player_id = run.state.players[run.player_index()].player_id
+    accents = (run.config.card_display or {}).get("accent_colors", {})
     options = tuple(
-        ChoiceOption(
-            option["value"],
-            option.get("label", option["value"]),
-            option.get("accent_hex"),
-        )
-        for option in choice["options"]
+        ChoiceOption(value, value, accents.get(value)) for value in choice["options"]
     )
     run.state = replace(
         run.state,
@@ -307,7 +301,7 @@ PRIMITIVE_REGISTRY: Mapping[str, Primitive] = MappingProxyType(
                 "cards": Argument("expr", default="cards", result="list"),
                 "from": Argument("name", default="hand", choices=_PILES),
                 "to": Argument("name", default="table", choices=_PILES),
-                "player": Argument("expr", default="player_id", result="string"),
+                "player": Argument("expr", default="player.id", result="string"),
             },
         ),
         "clear_pile": Primitive(
@@ -317,7 +311,7 @@ PRIMITIVE_REGISTRY: Mapping[str, Primitive] = MappingProxyType(
         "set_var": Primitive(
             _set_var,
             {
-                "name": Argument("name", required=True, declared_in="vars"),
+                "name": Argument("name", required=True, declared_in="initial_vars"),
                 "value": Argument("expr", required=True, result="value"),
             },
         ),
@@ -339,8 +333,8 @@ PRIMITIVE_REGISTRY: Mapping[str, Primitive] = MappingProxyType(
         "advance_turn": Primitive(
             _advance_turn,
             {
-                "count": Argument("expr", default=1, result="int", minimum=1),
-                # Left out, it is ``rules.turn.skip_tagged``.
+                "steps": Argument("expr", default=1, result="int", minimum=1),
+                # Left out, it is ``rules.turn_order.skip_tagged``.
                 "skip_tagged": Argument("name"),
             },
             places=frozenset({"actions", "choices", "on_player_removed"}),
@@ -380,7 +374,7 @@ PRIMITIVE_REGISTRY: Mapping[str, Primitive] = MappingProxyType(
             _request_choice,
             {
                 "choice_id": Argument("name", required=True, declared_in="choices"),
-                "player": Argument("expr", default="player_id", result="string"),
+                "player": Argument("expr", default="player.id", result="string"),
             },
             places=frozenset({"actions", "choices"}),
         ),
@@ -394,7 +388,10 @@ DEFAULT_RULESET: Mapping[str, object] = freeze_custom_state(
     {
         "actions": {
             "play": {
-                "label": "Play",
+                "kind": "card_selection",
+                "style": "primary",
+                "label": "Play Card",
+                "past_tense": "played",
                 "min_cards": 1,
                 "max_cards": 1,
                 "effects": [{"do": "move_cards"}],

@@ -71,7 +71,7 @@ def _find(context: EvalContext, player_id: object) -> Player | None:
     return next((p for p in context.players if p.player_id == wanted), None)
 
 
-def _order_index(context: EvalContext, value: object, ordering: object) -> int | None:
+def _order_index(context: EvalContext, ordering: object, value: object) -> int | None:
     name = _string(ordering)
     if name not in context.orderings:
         raise ExpressionEvalError(f"unknown ordering '{name}'")
@@ -81,8 +81,8 @@ def _order_index(context: EvalContext, value: object, ordering: object) -> int |
     return None
 
 
-def _in_ordering(context: EvalContext, value: object, ordering: object) -> bool:
-    return _order_index(context, value, ordering) is not None
+def _in_ordering(context: EvalContext, ordering: object, value: object) -> bool:
+    return _order_index(context, ordering, value) is not None
 
 
 def _count(context: EvalContext, items: object) -> int:

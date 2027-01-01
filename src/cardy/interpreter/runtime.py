@@ -59,7 +59,7 @@ class RuleInterpreter:
 
     def default_plan(self) -> TurnPlan:
         """The plan an action or a choice starts with."""
-        return TurnPlan("advance", 1, self.rules.get("turn", {}).get("skip_tagged"))
+        return TurnPlan("advance", 1, self.rules.get("turn_order", {}).get("skip_tagged"))
 
     def evaluate(
         self,
@@ -73,14 +73,15 @@ class RuleInterpreter:
         """Return the value of an expression string against *state*.
 
         A JSON null, bool or int is its own value. *names* adds the names of
-        the place, such as ``player_id``, ``cards`` or ``params``. With a
-        seated ``player_id``, ``player`` and ``hand`` come from *state* unless
-        *names* gives them.
+        the place, such as ``cards`` or ``params``. It may also give
+        ``player_id``, who acts: rule text cannot use that name, but with a
+        seated one ``player`` and ``hand`` come from *state* unless *names*
+        gives them.
         """
         if not isinstance(expression, str):
             return expression
         given = {} if names is None else names
-        start_vars = self.rules.get("vars", {})
+        start_vars = self.rules.get("initial_vars", {})
         values = {
             "active_player_id": state.active_player_id,
             "player_count": len(state.players),
@@ -98,6 +99,7 @@ class RuleInterpreter:
                 values["player"] = player
                 values["hand"] = player.hand.cards
         values.update(given)
+        values.pop("player_id", None)
         context = EvalContext(
             values,
             players=state.players,
@@ -152,6 +154,7 @@ class BlockRun:
         removed_seat: tuple[str, int] | None,
     ) -> None:
         self.rules = interpreter.rules
+        self.config = interpreter.config
         self.state = state
         self.rng = rng
         self.plan = plan
@@ -174,21 +177,27 @@ class BlockRun:
                 f"more than {MAX_EFFECT_STEPS} effects executed", path=path
             )
         self._effect, self._path = effect, path
-        if "if" in effect:
+        if "do" not in effect and "if" in effect:
             self._run_if(effect, path)
             return
         name = effect.get("do")
         block = PRIMITIVE_REGISTRY.get(name) if isinstance(name, str) else None
         if block is None:
             raise EffectError(f"unknown primitive {name!r}", path=path)
+        # Beside "do", a false "if" skips the block and leaves its arguments unread.
+        if "if" in effect and not self._condition(effect, path):
+            return
         self._arguments = block.arguments
         block.run(self)
 
-    def _run_if(self, effect: Mapping[str, object], path: str) -> None:
+    def _condition(self, effect: Mapping[str, object], path: str) -> bool:
         condition = self._evaluate(effect["if"], f"{path}.if")
         if not isinstance(condition, bool):
             raise ExpressionEvalError("'if' needs true or false", path=f"{path}.if")
-        branch = "then" if condition else "else"
+        return condition
+
+    def _run_if(self, effect: Mapping[str, object], path: str) -> None:
+        branch = "then" if self._condition(effect, path) else "else"
         self.run_all(effect.get(branch, ()), f"{path}.{branch}")
 
     def _evaluate(self, expression: object, path: str) -> object:

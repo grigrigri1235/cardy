@@ -45,7 +45,7 @@ _STATE_NAMES = {
     "top_card": "card",
     "vars": "mapping",
 }
-_CHOOSER = {"player_id": "string", "player": "player"}
+_CHOOSER = {"player": "player"}
 # The plain names of each place that runs effects or expressions.
 _PLACE_NAMES = {
     "actions": {
@@ -56,7 +56,7 @@ _PLACE_NAMES = {
         "card": "card",
         "params": "mapping",
     },
-    "choices": {**_STATE_NAMES, **_CHOOSER, "hand": "list", "option": "string"},
+    "choices": {**_STATE_NAMES, **_CHOOSER, "hand": "list", "choice": "string"},
     "on_cancel": {**_STATE_NAMES, **_CHOOSER},
     "on_player_removed": {
         **_STATE_NAMES,
@@ -77,7 +77,7 @@ _QUERY_TYPES = {
 }
 _ORDERING_QUERIES = ("order_index", "in_ordering")
 _ATTRIBUTE_QUERIES = ("all_equal", "any_card", "all_cards")
-_PLAYER_ATTRIBUTES = ("player_id", "username", "tags", "hand_size")
+_PLAYER_ATTRIBUTES = ("id", "username", "tags", "hand_size")
 
 _FITTING = {
     "bool": ("bool",),
@@ -91,7 +91,6 @@ MAX_IF_DEPTH = 32
 """How many ``if`` effects can be inside each other."""
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 _PARAMETER_TYPES = {"string": str, "integer": int, "boolean": bool, "option": str}
 
 
@@ -200,13 +199,13 @@ class _Checker:
             value,
             "rules",
             ("actions",),
-            ("orderings", "vars", "turn", "setup", "choices", "triggers",
-             "public_state_view"),
+            ("orderings", "initial_vars", "turn_order", "setup", "choices",
+             "triggers", "public_state_view"),
         )
         # Declarations first: expressions refer to them.
         self._orderings()
         self._variables()
-        self._turn()
+        self._turn_order()
         choices = _object(self.rules.get("choices", {}), "rules.choices")
         actions = _object(self.rules["actions"], "rules.actions")
         if not actions:
@@ -215,7 +214,7 @@ class _Checker:
             self._action(name, action, f"rules.actions.{name}")
         for name, choice in choices.items():
             self._choice(choice, f"rules.choices.{name}")
-        self._effects(self.rules.get("setup", []), "rules.setup", _scope("setup"))
+        self._setup()
         triggers = _keys(
             self.rules.get("triggers", {}), "rules.triggers", (), ("on_player_removed",)
         )
@@ -224,15 +223,28 @@ class _Checker:
             "rules.triggers.on_player_removed",
             _scope("on_player_removed"),
         )
-        view = _object(
-            self.rules.get("public_state_view", {}), "rules.public_state_view"
+        self._public_state_view()
+
+    def _setup(self) -> None:
+        if "setup" in self.rules:
+            setup = _keys(self.rules["setup"], "rules.setup", ("effects",))
+            self._effects(setup["effects"], "rules.setup.effects", _scope("setup"))
+
+    def _public_state_view(self) -> None:
+        view = _array(
+            self.rules.get("public_state_view", []), "rules.public_state_view"
         )
-        for name, expression in view.items():
+        seen: set[str] = set()
+        for index, value in enumerate(view):
+            path = f"rules.public_state_view[{index}]"
+            entry = _keys(value, path, ("key", "label", "value"))
+            key = _text(entry["key"], f"{path}.key")
+            if key in seen:
+                raise _fault(f"{path}.key", "repeats a key")
+            seen.add(key)
+            _text(entry["label"], f"{path}.label")
             self._expression(
-                expression,
-                f"rules.public_state_view.{name}",
-                _scope("public_state_view"),
-                "value",
+                entry["value"], f"{path}.value", _scope("public_state_view"), "value"
             )
 
     def _orderings(self) -> None:
@@ -246,18 +258,19 @@ class _Checker:
                 raise _fault(path, "repeats a value")
 
     def _variables(self) -> None:
-        variables = _object(self.rules.get("vars", {}), "rules.vars")
+        variables = _object(self.rules.get("initial_vars", {}), "rules.initial_vars")
         for name, value in variables.items():
-            path = f"rules.vars.{name}"
+            path = f"rules.initial_vars.{name}"
             if not _IDENT.fullmatch(name) or name in KEYWORDS or name.startswith("__"):
                 raise _fault(path, "not a usable variable name")
             if value is not None and not isinstance(value, (bool, int, str)):
                 raise _fault(path, "must start as null, a bool, an int or a string")
 
-    def _turn(self) -> None:
-        turn = _keys(self.rules.get("turn", {}), "rules.turn", (), ("skip_tagged",))
+    def _turn_order(self) -> None:
+        path = "rules.turn_order"
+        turn = _keys(self.rules.get("turn_order", {}), path, (), ("skip_tagged",))
         if turn.get("skip_tagged") is not None:
-            _text(turn["skip_tagged"], "rules.turn.skip_tagged")
+            _text(turn["skip_tagged"], f"{path}.skip_tagged")
 
     def _action(self, name: str, value: object, path: str) -> None:
         if name == "choose" or not name:
@@ -265,24 +278,33 @@ class _Checker:
         action = _keys(
             value,
             path,
-            ("effects",),
-            ("label", "min_cards", "max_cards", "params_schema", "guards",
-             "counts_as_turn"),
+            ("effects", "past_tense"),
+            ("kind", "style", "label", "min_cards", "max_cards", "params_schema",
+             "validate", "counts_as_turn"),
         )
+        _text(action["past_tense"], f"{path}.past_tense")
+        if "style" in action and action["style"] not in ("primary", "secondary"):
+            raise _fault(f"{path}.style", "must be primary or secondary")
         if "label" in action:
             _text(action["label"], f"{path}.label")
         low = _typed(action.get("min_cards", 0), int, f"{path}.min_cards")
         high = _typed(action.get("max_cards", 0), int, f"{path}.max_cards")
         if not 0 <= low <= high:
             raise _fault(f"{path}.min_cards", "needs 0 <= min_cards <= max_cards")
+        kind = action.get("kind", "card_selection" if high else "simple")
+        if kind not in ("card_selection", "simple"):
+            raise _fault(f"{path}.kind", "must be card_selection or simple")
+        if (kind == "card_selection") != (high > 0):
+            needed = "at least 1" if kind == "card_selection" else "0 or left out"
+            raise _fault(f"{path}.max_cards", f"must be {needed} for {kind}")
         _typed(action.get("counts_as_turn", True), bool, f"{path}.counts_as_turn")
         params = _object(action.get("params_schema", {}), f"{path}.params_schema")
         for param, described in params.items():
             self._parameter(param, described, f"{path}.params_schema.{param}")
         scope = _scope("actions", frozenset(params))
-        guards = _array(action.get("guards", []), f"{path}.guards")
+        guards = _array(action.get("validate", []), f"{path}.validate")
         for index, guard in enumerate(guards):
-            self._guard(guard, f"{path}.guards[{index}]", scope)
+            self._guard(guard, f"{path}.validate[{index}]", scope)
         self._effects(action["effects"], f"{path}.effects", scope)
 
     def _parameter(self, name: str, value: object, path: str) -> None:
@@ -306,7 +328,7 @@ class _Checker:
         if kind == "option":
             if "options" not in entry:
                 raise _fault(f"{path}.options", "missing key")
-            options = self._options(entry["options"], f"{path}.options", ("label",))
+            options = self._parameter_options(entry["options"], f"{path}.options")
         if "default" not in entry:
             return
         default = _typed(entry["default"], _PARAMETER_TYPES[kind], f"{path}.default")
@@ -317,48 +339,49 @@ class _Checker:
         ):
             raise _fault(f"{path}.default", "is outside 'min' and 'max'")
 
-    def _options(
-        self,
-        value: object,
-        path: str,
-        required: tuple[str, ...] = (),
-        optional: tuple[str, ...] = (),
-    ) -> tuple[str, ...]:
-        """Check a list of options and return their values."""
+    def _parameter_options(self, value: object, path: str) -> tuple[str, ...]:
+        """Check the option objects of a parameter and return their values."""
         options = _array(value, path)
         if not options:
             raise _fault(path, "must not be empty")
         values: list[str] = []
         for index, option in enumerate(options):
             where = f"{path}[{index}]"
-            entry = _keys(option, where, ("value", *required), optional)
+            entry = _keys(option, where, ("value", "label"))
             for key, text in entry.items():
                 _text(text, f"{where}.{key}")
-            color = entry.get("accent_hex")
-            if color is not None and not _HEX_COLOR.fullmatch(color):
-                raise _fault(f"{where}.accent_hex", "must be a '#rrggbb' color")
             if entry["value"] in values:
                 raise _fault(f"{where}.value", "repeats a value")
             values.append(entry["value"])
         return tuple(values)
 
     def _guard(self, value: object, path: str, scope: _Scope) -> None:
-        guard = _keys(value, path, ("check", "message"), ("error",))
-        _text(guard["message"], f"{path}.message")
-        if guard.get("error", "INVALID_ACTION") not in ("INVALID_ACTION", "INVALID_CARD"):
-            raise _fault(f"{path}.error", "must be INVALID_ACTION or INVALID_CARD")
-        self._expression(guard["check"], f"{path}.check", scope, "bool")
+        guard = _keys(value, path, ("when", "error_message"), ("error_type",))
+        _text(guard["error_message"], f"{path}.error_message")
+        error_type = guard.get("error_type", "invalid_action")
+        if error_type not in ("invalid_action", "invalid_card"):
+            raise _fault(f"{path}.error_type", "must be invalid_action or invalid_card")
+        self._expression(guard["when"], f"{path}.when", scope, "bool")
 
     def _choice(self, value: object, path: str) -> None:
-        choice = _keys(value, path, ("prompt", "options", "effects"), ("on_cancel",))
+        choice = _keys(value, path, ("prompt", "options", "on_resolve"), ("on_cancel",))
         _text(choice["prompt"], f"{path}.prompt")
-        self._options(
-            choice["options"], f"{path}.options", optional=("label", "accent_hex")
-        )
-        self._effects(choice["effects"], f"{path}.effects", _scope("choices"))
+        self._choice_options(choice["options"], f"{path}.options")
+        self._effects(choice["on_resolve"], f"{path}.on_resolve", _scope("choices"))
         self._effects(
             choice.get("on_cancel", []), f"{path}.on_cancel", _scope("on_cancel")
         )
+
+    def _choice_options(self, value: object, path: str) -> None:
+        options = _array(value, path)
+        if not options:
+            raise _fault(path, "must not be empty")
+        seen: set[str] = set()
+        for index, option in enumerate(options):
+            text = _text(option, f"{path}[{index}]")
+            if text in seen:
+                raise _fault(f"{path}[{index}]", "repeats a value")
+            seen.add(text)
 
     # --- effects ----------------------------------------------------------
 
@@ -368,7 +391,7 @@ class _Checker:
 
     def _effect(self, value: object, path: str, scope: _Scope) -> None:
         effect = _object(value, path)
-        if "if" in effect:
+        if "do" not in effect and "if" in effect:
             if scope.if_depth == MAX_IF_DEPTH:
                 raise _fault(path, f"'if' nested more than {MAX_IF_DEPTH} deep")
             _keys(effect, path, ("if", "then"), ("else",))
@@ -383,7 +406,9 @@ class _Checker:
             raise _fault(f"{path}.do", f"unknown primitive {name!r}")
         if scope.place not in block.places:
             raise _fault(f"{path}.do", f"'{name}' is not allowed in {scope.place}")
-        _keys(effect, path, ("do",), tuple(block.arguments))
+        _keys(effect, path, ("do",), ("if", *block.arguments))
+        if "if" in effect:
+            self._expression(effect["if"], f"{path}.if", scope, "bool")
         for key, argument in block.arguments.items():
             where = f"{path}.{key}"
             if key in effect:
@@ -393,7 +418,7 @@ class _Checker:
             elif (
                 argument.kind == "expr"
                 and isinstance(argument.default, str)
-                and argument.default not in scope.names
+                and argument.default.partition(".")[0] not in scope.names
             ):
                 raise _fault(where, f"missing argument, required in {scope.place}")
         if name == "move_cards":
@@ -417,11 +442,6 @@ class _Checker:
         if key == "where":
             scope = replace(scope, names={**scope.names, "card": "card"})
         node = self._expression(value, path, scope, argument.result)
-        if isinstance(value, str) and isinstance(node, Literal):
-            if not isinstance(node.value, str):
-                raise _fault(
-                    path, f"write the JSON value {value}, or quote it to mean text"
-                )
         if argument.minimum is not None and isinstance(node, Literal):
             if node.value < argument.minimum:
                 raise _fault(path, f"must be at least {argument.minimum}")
@@ -466,7 +486,7 @@ class _Checker:
         # After the children, so that an unknown name is reported as such.
         match node:
             case Call() if node.name in _ORDERING_QUERIES:
-                ordering = node.args[1]
+                ordering = node.args[0]
                 if not isinstance(ordering, Literal) or not isinstance(
                     ordering.value, str
                 ):
@@ -479,7 +499,7 @@ class _Checker:
                     raise fail(f"no card has the attribute {attribute.value!r}")
             case Attribute(target=Name(name=owner), name=name):
                 known = {
-                    "vars": self.rules.get("vars", {}),
+                    "vars": self.rules.get("initial_vars", {}),
                     "params": scope.params,
                     "card": self.attributes,
                     "top_card": self.attributes,

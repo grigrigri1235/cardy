@@ -190,7 +190,7 @@ class _Evaluation:
             return card_value(target, name)
         if isinstance(target, Player):
             match name:
-                case "player_id":
+                case "id":
                     return target.player_id
                 case "username":
                     return target.username
