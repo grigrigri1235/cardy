@@ -4,7 +4,7 @@ Every test drives the production path end to end over real localhost TCP:
 
     host_game(config.json, engine_factory=make_engine)   -> server + router + lobby
     join_game(...)                                        -> more clients
-    START_GAME -> PLAY_CARD ... -> GAME_OVER              -> through EngineAdapter
+    START_GAME -> ACTION ... -> GAME_OVER              -> through EngineAdapter
 
 Each test runs twice (see the ``engine_functions`` fixture):
 
@@ -228,7 +228,7 @@ def _play_first_card(
     active_id = next(iter(states.values()))["active_player_id"]
     actor = _client_for(clients, active_id)
     card_id = _hand_ids(states[actor])[0]
-    actor.send_play_card(card_id)
+    actor.send_action("play", {"card_ids": [card_id]})
     replies = {
         c: _next(c, MessageType.STATE_UPDATE, MessageType.GAME_OVER) for c in clients
     }
@@ -319,11 +319,11 @@ def test_rejected_moves_return_errors_and_do_not_change_the_game(
     states = _start(hana, clients)
     before = session.engine.get_state()
 
-    omar.send_play_card(_hand_ids(states[omar])[0])
+    omar.send_action("play", {"card_ids": [_hand_ids(states[omar])[0]]})
     out_of_turn = _next_error(omar)
     assert out_of_turn["code"] == "OUT_OF_TURN"
 
-    hana.send_play_card(_hand_ids(states[omar])[0])
+    hana.send_action("play", {"card_ids": [_hand_ids(states[omar])[0]]})
     not_your_card = _next_error(hana)
     assert not_your_card["code"] == "INVALID_CARD"
 

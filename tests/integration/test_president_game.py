@@ -375,12 +375,12 @@ def test_three_clients_play_president_to_a_win_over_tcp(
     others = [c for c in clients if c is not first]
 
     # Rejected moves come back as a unicast ERROR and change nothing.
-    others[0].send_pass()
+    others[0].send_action("pass")
     assert _next(others[0], MessageType.ERROR).payload["code"] == "OUT_OF_TURN"
-    first.send_pass()
+    first.send_action("pass")
     assert _next(first, MessageType.ERROR).payload["code"] == "INVALID_ACTION"
     two_cards = [c["card_id"] for c in states[first]["you"]["hand"][:2]]
-    first.send_play(two_cards)
+    first.send_action("play", {"card_ids": two_cards})
     assert _next(first, MessageType.ERROR).payload["code"] == "INVALID_ACTION"
 
     seen = {"pass": False, "reset": False, "two_clears": False, "low_card": False}
@@ -396,15 +396,15 @@ def test_three_clients_play_president_to_a_win_over_tcp(
         if not seen["low_card"] and top is not None and _rank(top) != "2":
             low = [c for c in hand if _rank(c) != "2" and _ORDER[_rank(c)] < _ORDER[_rank(top)]]
             if low:
-                actor.send_play([low[0]["card_id"]])
+                actor.send_action("play", {"card_ids": [low[0]["card_id"]]})
                 assert _next(actor, MessageType.ERROR).payload["code"] == "INVALID_CARD"
                 seen["low_card"] = True
 
         card = _choose(hand, top)
         if card is None:
-            actor.send_pass()
+            actor.send_action("pass")
         else:
-            actor.send_play([card["card_id"]])
+            actor.send_action("play", {"card_ids": [card["card_id"]]})
 
         replies = {c: _next(c, MessageType.STATE_UPDATE, MessageType.GAME_OVER) for c in clients}
         if all(m.type is MessageType.GAME_OVER for m in replies.values()):

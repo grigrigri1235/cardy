@@ -1,4 +1,4 @@
-"""ACTION messages (send_play / send_pass) against the real engine adapter (#90).
+"""ACTION messages (play / pass) against the real engine adapter (#90).
 
 Two clients over real localhost TCP, ``make_engine`` as the engine factory.
 """
@@ -83,14 +83,14 @@ def test_action_play_and_pass_on_real_engine(
     other = omar if active is hana else hana
 
     # Pass is not supported by the real engine: unicast ERROR, nothing for the other client.
-    active.send_pass()
+    active.send_action("pass")
     err = _next(active, MessageType.ERROR)
     assert err.payload["code"] == "INVALID_ACTION"
     assert other.receive(timeout=0.3) is None
 
     # Server is alive: a legal ACTION play reaches both clients as STATE_UPDATE.
     card = _hand(states[active])[0]
-    active.send_play([card])
+    active.send_action("play", {"card_ids": [card]})
     new_states = {c: _next(c, MessageType.STATE_UPDATE).payload for c in (hana, omar)}
     for state in new_states.values():
         assert state["table"]["top_card"] == wire_card(card)

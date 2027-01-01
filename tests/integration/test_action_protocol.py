@@ -95,7 +95,7 @@ def _tags(state: dict[str, Any]) -> dict[str, bool]:
 
 def test_action_play_updates_table_and_hand_for_all_clients() -> None:
     with _started_game() as (alice, bob, carol):
-        alice.send_play(["a1", "a2"])
+        alice.send_action("play", {"card_ids": ["a1", "a2"]})
         st_a, st_b, st_c = _states(alice, bob, carol)
 
         for st in (st_a, st_b, st_c):
@@ -108,10 +108,10 @@ def test_action_play_updates_table_and_hand_for_all_clients() -> None:
 
 def test_action_pass_advances_turn_and_marks_player_tags() -> None:
     with _started_game() as (alice, bob, carol):
-        alice.send_play(["a1"])
+        alice.send_action("play", {"card_ids": ["a1"]})
         _states(alice, bob, carol)
 
-        bob.send_pass()
+        bob.send_action("pass")
         for st in _states(alice, bob, carol):
             assert st["active_player_id"] == "player-3"
             assert st["table"]["count"] == 1
@@ -122,14 +122,14 @@ def test_action_pass_advances_turn_and_marks_player_tags() -> None:
 
 def test_pass_on_empty_table_errors_only_the_sender() -> None:
     with _started_game() as (alice, bob, carol):
-        alice.send_pass()
+        alice.send_action("pass")
         err = _next_message(alice)
         assert err.type is MessageType.ERROR
         assert err.payload["code"] == "INVALID_ACTION"
 
         # Ordering proof of "no broadcast": the next message the others see is
         # the state caused by Alice's following valid play, not by the pass.
-        alice.send_play(["a1"])
+        alice.send_action("play", {"card_ids": ["a1"]})
         _next_message_is_play = _states(alice, bob, carol)
         for st in _next_message_is_play:
             assert st["last_action"]["action_type"] == "play"
@@ -138,23 +138,23 @@ def test_pass_on_empty_table_errors_only_the_sender() -> None:
 
 def test_out_of_turn_action_errors_only_the_sender() -> None:
     with _started_game() as (alice, bob, carol):
-        carol.send_play(["c1"])
+        carol.send_action("play", {"card_ids": ["c1"]})
         err = _next_message(carol)
         assert err.type is MessageType.ERROR
         assert err.payload["code"] == "OUT_OF_TURN"
 
-        alice.send_play(["a1"])
+        alice.send_action("play", {"card_ids": ["a1"]})
         for st in _states(alice, bob, carol):
             assert st["last_action"]["player_id"] == "player-1"
 
 
 def test_invalid_card_in_action_play_errors_only_the_sender() -> None:
     with _started_game() as (alice, bob, carol):
-        alice.send_play(["a1", "not-a-card"])
+        alice.send_action("play", {"card_ids": ["a1", "not-a-card"]})
         err = _next_message(alice)
         assert err.type is MessageType.ERROR
 
-        alice.send_play(["a1"])
+        alice.send_action("play", {"card_ids": ["a1"]})
         for st in _states(alice, bob, carol):
             assert st["last_action"]["cards"] == [wire_card("a1")]
             assert st["table"]["count"] == 1
@@ -176,14 +176,14 @@ def test_client_supplied_player_id_is_ignored() -> None:
         assert err.type is MessageType.ERROR
         assert err.payload["code"] == "OUT_OF_TURN"
 
-        alice.send_play(["a1"])
+        alice.send_action("play", {"card_ids": ["a1"]})
         for st in _states(alice, bob, carol):
             assert st["last_action"]["player_id"] == "player-1"
 
 
 def test_all_clients_receive_identical_last_action() -> None:
     with _started_game() as (alice, bob, carol):
-        alice.send_play(["a1", "a2"])
+        alice.send_action("play", {"card_ids": ["a1", "a2"]})
         states = _states(alice, bob, carol)
         expected = {
             "player_id": "player-1",
@@ -196,7 +196,7 @@ def test_all_clients_receive_identical_last_action() -> None:
         for st in states:
             assert st["last_action"] == expected
 
-        bob.send_pass()
+        bob.send_action("pass")
         states = _states(alice, bob, carol)
         expected_pass = {
             "player_id": "player-2",
@@ -212,15 +212,15 @@ def test_all_clients_receive_identical_last_action() -> None:
 
 def test_table_clears_when_every_other_player_has_tags() -> None:
     with _started_game() as (alice, bob, carol):
-        alice.send_play(["a1"])
+        alice.send_action("play", {"card_ids": ["a1"]})
         _states(alice, bob, carol)
 
-        bob.send_pass()
+        bob.send_action("pass")
         for st in _states(alice, bob, carol):
             assert not any(_tags(st).values())
 
         # Carol passes too: only Alice remains and the table clears.
-        carol.send_pass()
+        carol.send_action("pass")
         for st in _states(alice, bob, carol):
             assert not any(_tags(st).values())
             assert st["table"]["count"] == 0
@@ -229,7 +229,7 @@ def test_table_clears_when_every_other_player_has_tags() -> None:
             assert st["last_action"]["player_id"] == "player-3"
 
         # Alice may now lead on the cleared table.
-        alice.send_play(["a2"])
+        alice.send_action("play", {"card_ids": ["a2"]})
         for st in _states(alice, bob, carol):
             assert st["last_action"]["action_type"] == "play"
             assert not any(_tags(st).values())

@@ -250,8 +250,8 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             _assert_no_opponent_card_ids(st_b, forbidden=("alice-c1", "alice-c2", "carol-c1"))
             _assert_no_opponent_card_ids(st_c, forbidden=("alice-c1", "alice-c2", "bob-c1", "bob-c2"))
 
-            # 4. Out-of-turn PLAY_CARD by Carol -> ERROR unicast to Carol, NO state broadcast
-            carol.send_play_card("carol-c1")
+            # 4. Out-of-turn ACTION by Carol -> ERROR unicast to Carol, NO state broadcast
+            carol.send_action("play", {"card_ids": ["carol-c1"]})
             err_turn = _recv_until_type(carol, MessageType.ERROR)
             assert err_turn.payload["code"] == "OUT_OF_TURN"
             assert _drain_messages(alice) == []
@@ -259,7 +259,7 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             assert _drain_messages(carol) == []
 
             # 5. Invalid card by active player Alice -> ERROR unicast to Alice, NO state broadcast
-            alice.send_play_card("nonexistent-card")
+            alice.send_action("play", {"card_ids": ["nonexistent-card"]})
             err_card = _recv_until_type(alice, MessageType.ERROR)
             assert err_card.payload["code"] == "INVALID_CARD"
             assert _drain_messages(alice) == []
@@ -288,8 +288,8 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             assert _drain_messages(bob) == []
             assert _drain_messages(carol) == []
 
-            # 7. Valid PLAY_CARD by Alice -> individualized STATE_UPDATE pushed to all 3 clients
-            alice.send_play_card("alice-c1")
+            # 7. Valid ACTION by Alice -> individualized STATE_UPDATE pushed to all 3 clients
+            alice.send_action("play", {"card_ids": ["alice-c1"]})
             s2_a = _recv_until_type(alice, MessageType.STATE_UPDATE).payload
             s2_b = _recv_until_type(bob, MessageType.STATE_UPDATE).payload
             s2_c = _recv_until_type(carol, MessageType.STATE_UPDATE).payload
@@ -315,8 +315,8 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             _assert_no_opponent_card_ids(s2_b, forbidden=("alice-c2", "carol-c1"))
             _assert_no_opponent_card_ids(s2_c, forbidden=("alice-c2", "bob-c1", "bob-c2"))
 
-            # 8. Valid PLAY_CARD by Bob -> turn advances to Carol
-            bob.send_play_card("bob-c2")
+            # 8. Valid ACTION by Bob -> turn advances to Carol
+            bob.send_action("play", {"card_ids": ["bob-c2"]})
             s3_a = _recv_until_type(alice, MessageType.STATE_UPDATE).payload
             s3_b = _recv_until_type(bob, MessageType.STATE_UPDATE).payload
             s3_c = _recv_until_type(carol, MessageType.STATE_UPDATE).payload
@@ -335,7 +335,7 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             _assert_no_opponent_card_ids(s3_c, forbidden=("alice-c2", "bob-c1"))
 
             # 9. Carol plays her final card -> GAME_OVER pushed to all 3 clients
-            carol.send_play_card("carol-c1")
+            carol.send_action("play", {"card_ids": ["carol-c1"]})
             go_a = _recv_until_type(alice, MessageType.GAME_OVER).payload
             go_b = _recv_until_type(bob, MessageType.GAME_OVER).payload
             go_c = _recv_until_type(carol, MessageType.GAME_OVER).payload
@@ -353,7 +353,7 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             assert engine.get_state().phase is GamePhase.FINISHED
 
             # 10. Post-GAME_OVER play attempt returns unicast ERROR with NO broadcast
-            alice.send_play_card("alice-c2")
+            alice.send_action("play", {"card_ids": ["alice-c2"]})
             err_post = _recv_until_type(alice, MessageType.ERROR)
             assert err_post.payload["code"] == "INVALID_ACTION"
             assert _drain_messages(bob) == []
@@ -368,7 +368,7 @@ def test_default_router_error_responder_sanitizes_control_chars_and_tracebacks()
             return engine.start_game(players)
 
         def handle_action(self, _action: Any) -> Any:
-            raise ValueError(
+            raise RuntimeError(
                 'Traceback (most recent call last): File "C:\\secret\\engine.py", line 9'
             )
 
@@ -401,8 +401,8 @@ def test_default_router_error_responder_sanitizes_control_chars_and_tracebacks()
             _recv_until_type(alice, MessageType.STATE_UPDATE)
             _recv_until_type(bob, MessageType.STATE_UPDATE)
 
-            # Unhandled ValueError in engine must produce clean INTERNAL_ERROR without leaking traceback
-            alice.send_play_card("c-0-0")
+            # Unhandled RuntimeError in engine must produce clean INTERNAL_ERROR without leaking traceback
+            alice.send_action("play", {"card_ids": ["c-0-0"]})
             err_msg = _recv_until_type(alice, MessageType.ERROR)
             assert err_msg.payload == {
                 "code": "INTERNAL_ERROR",
