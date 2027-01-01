@@ -372,7 +372,7 @@ def test_change_direction_reverses_and_with_2_players_repeats(build, n, directio
 
 
 def test_reversed_direction_stays_and_a_second_reverse_restores_it(build):
-    state = build([["red reverse", "red 1"], ["red 3", "red 4"],
+    state = build([["red reverse", "red 1", "red 9"], ["red 3", "red 4"],
                    ["red 6", "red 7"], ["red reverse", "red 8"]])
     after = play(state, "red reverse")
     after = play(after, "red reverse", pid="p4")
