@@ -119,6 +119,12 @@ def _available_actions(state: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     ]
 
 
+def _card_count(action: Mapping[str, Any], key: str) -> int:
+    """``min_cards`` or ``max_cards``; ``0`` when it is null."""
+    value = action.get(key)
+    return value if isinstance(value, int) else 0
+
+
 def _match_action(
     text: str, actions: Sequence[Mapping[str, Any]]
 ) -> tuple[Mapping[str, Any] | None, str]:
@@ -442,7 +448,7 @@ class TableEventController:
         actions = _available_actions(self._current_state)
         card_ids = extract_hand_card_ids(self._current_state)
         labels = extract_hand_labels(self._current_state)
-        card_actions = [a for a in actions if a.get("max_cards", 0) > 0]
+        card_actions = [a for a in actions if a.get("kind") == "card_selection"]
         names = "".join(f"{a['action_type']!r}, " for a in actions)
 
         if card_ids and card_actions:
@@ -462,7 +468,9 @@ class TableEventController:
                 (
                     a
                     for a in card_actions
-                    if a.get("min_cards", 0) <= len(cards) <= a["max_cards"]
+                    if _card_count(a, "min_cards")
+                    <= len(cards)
+                    <= _card_count(a, "max_cards")
                     and set(cards) <= set(a.get("playable_card_ids", ()))
                 ),
                 card_actions[0],
@@ -473,7 +481,7 @@ class TableEventController:
                 self._hint(text, text.split(","), labels, names)
                 return None
             cards = []
-            if not rest and action.get("min_cards", 0) > 0:
+            if not rest and action in card_actions and _card_count(action, "min_cards"):
                 rest = self._ask(f"Cards for {_clean(action.get('label'))} (or 'q' to quit): ")
                 if not rest:
                     self._hint(rest, [], labels, names)

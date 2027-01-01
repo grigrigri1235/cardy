@@ -177,17 +177,14 @@ def format_last_action_line(
         name = _clean(player_names.get(raw_id))
     name = name or _clean(raw_id) or "Someone"
 
-    text = _clean(last_action.get("summary"))
+    text = _clean(last_action.get("summary")) or _clean(last_action.get("action_type"))
     if not text:
-        kind = _clean(last_action.get("action_type"))
-        if not kind:
-            return "Last Action: (none)"
-        text = f"{name} {kind}"
+        return "Last Action: (none)"
 
     labels = [format_card_label(c) for c in _items(last_action.get("cards"))]
     if labels:
-        text = f"{text} ({', '.join(labels)})"
-    return f"Last Action: {text}"
+        text = f"{text} {', '.join(labels)}"
+    return f"Last Action: {name} {text}"
 
 
 def is_ambiguous_card_label(
@@ -261,9 +258,25 @@ def resolve_card_selection(
     return None
 
 
-def _field_name(name: Any) -> str:
-    text = _clean(name).replace("_", " ")
-    return text[:1].upper() + text[1:]
+def _zones_by_id(value: Any) -> dict[str, Mapping[str, Any]]:
+    """The ``zones`` list keyed by ``zone_id``; malformed entries are skipped."""
+    zones: dict[str, Mapping[str, Any]] = {}
+    for zone in _items(value):
+        zone_id = _mapping(zone).get("zone_id")
+        if isinstance(zone_id, str) and zone_id:
+            zones[zone_id] = zone
+    return zones
+
+
+def _field_lines(value: Any) -> list[str]:
+    """``label: value`` for each public field that has a value."""
+    lines: list[str] = []
+    for item in _items(value):
+        label = _clean(_mapping(item).get("label"))
+        field_value = _mapping(item).get("value")
+        if label and isinstance(field_value, (str, int)):
+            lines.append(f"{label}: {_clean(str(field_value))}")
+    return lines
 
 
 def format_table_screen(
@@ -331,7 +344,7 @@ def format_table_screen(
     else:
         turn_line = "Turn: (none) - waiting..."
 
-    zones = _mapping(payload.get("zones"))
+    zones = _zones_by_id(payload.get("zones"))
     table_map = _mapping(zones.get("table_pile")) or _mapping(payload.get("table"))
     table_count = max(
         0,
@@ -347,18 +360,15 @@ def format_table_screen(
         draw_count = _mapping(zones.get("draw_pile")).get("count")
     if _safe_int(draw_count, default=-1) >= 0:
         public_lines.append(f"Draw Pile: {draw_count} card(s)")
-    for zone_name, zone in zones.items():
-        count = _safe_int(_mapping(zone).get("count"), default=-1)
-        if zone_name not in ("table_pile", "draw_pile") and count >= 0:
-            public_lines.append(f"{_field_name(zone_name)}: {count} card(s)")
+    for zone_id, zone in zones.items():
+        label = _clean(zone.get("label"))
+        count = _safe_int(zone.get("count"), default=-1)
+        if zone_id not in ("table_pile", "draw_pile") and label and count >= 0:
+            public_lines.append(f"{label}: {count} card(s)")
     direction = {1: "->", -1: "<-"}.get(_safe_int(public_state.get("turn_direction")))
     if direction:
         public_lines.append(f"Direction: {direction}")
-    for field_name, value in _mapping(public_state.get("fields")).items():
-        if value is not None:
-            public_lines.append(
-                f"{_field_name(field_name)}: {_clean(str(value))}"
-            )
+    public_lines.extend(_field_lines(public_state.get("fields")))
 
     opponents: list[Mapping[str, Any]] = []
     for player in players_list:
