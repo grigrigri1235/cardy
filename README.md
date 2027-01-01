@@ -1,33 +1,30 @@
 # Cardy
 
-**Cardy** is a configurable, multiplayer turn-based card game engine built in Python with a decoupled TCP client-server architecture and an interactive console UI.
+**Cardy** is a multiplayer, turn-based card game engine written in Python. A game is one JSON file: its cards, how they look, and its rules. A host runs a TCP server, and each player connects from the console or from a browser page.
 
----
+## How It Works
 
-## What It Is & What It's Good For
+The rules live in the `rules` section of the config file. Cardy checks them and runs them with its own small interpreter. A game needs no Python code.
 
-Cardy separates **game configuration**, **pure game rules**, **multiplayer networking**, and **user interface** so a game developer/host can define and run a turn-based card game from a simple JSON configuration file without modifying engine code.
+- The **config file** names the deck, the actions a player can take, when each is allowed and what it does.
+- The **engine** deals, keeps the turn order and applies the rules on the server.
+- The **server** sends each player their own hand, the public table state and the actions they can take now.
+- The **console** and **web** interfaces show what the server sends. They know no game.
 
-### What the MVP Includes
+| Config | Game | Players |
+|---|---|---|
+| [`configs/sample.json`](configs/sample.json) | Blank cards, play one card per turn | 2-4 |
+| [`configs/president.json`](configs/president.json) | President | 2-4 |
+| [`configs/taki.json`](configs/taki.json) | Taki Core, the basic game of Taki | 2-4 |
 
-- **JSON Game Configuration:** Define deck size, initial hand size, player count limits (`min_players`, `max_players`), end condition (`empty_hand`), optional `max_turns`, and optional `shuffle_seed` (see [`configs/sample.json`](configs/sample.json)).
-- **Host & Multiplayer Lobby:** A host starts a local TCP server and opens a lobby; remote or local players join via IP/port and username and see connected players live.
-- **Blank-Card Engine & Turn Loop:** Deals shuffled blank cards (`card-001`, `card-002`, ...) to each player, enforces turn order on the server, lets the active player play a card onto the table, and broadcasts player-specific state updates (private hand to each player, public table top card and opponent card counts to everyone).
-- **End-of-Game & Disconnect Handling:** Detects `empty_hand` (and optional `max_turns`) or `insufficient_players`, announces the winner cleanly, and handles mid-game disconnects without crashing the server.
-- **Cross-Platform Console UI:** Tested on Windows console and standard Python terminals with zero third-party runtime dependencies.
-
-*(Future course milestones expand this engine toward PC/Windows card games, starting with Taki and Poker.)*
-
----
+In every game the first player to empty their hand wins. A game also ends when fewer than 2 players are left.
 
 ## Prerequisites
 
 - **Python 3.11 or newer** (`python --version`)
 - **Git**
 
-No third-party runtime packages are required to install or play the MVP.
-
----
+The console game needs no third-party packages. The web interface needs the optional `web` packages.
 
 ## Installation
 
@@ -56,67 +53,99 @@ No third-party runtime packages are required to install or play the MVP.
      source .venv/bin/activate
      ```
 
-3. Install Cardy:
+3. Install Cardy, for the console only:
 
    ```bash
-   pip install .
+   pip install -e .
    ```
 
-   *(For development or running tests directly against your local checkout, you can use `pip install -e .` instead.)*
+   Or for the console and the web interface:
 
----
+   ```bash
+   pip install -e ".[web]"
+   ```
 
-## Running the MVP
-
-You need at least **2 players** (for example, two terminal windows on the same machine, or two PCs on the same network) using the default `configs/sample.json`.
-
-### 1. Host a Game (Player 1)
-
-From the repository root (where `configs/sample.json` is located), start Cardy:
+## Running Cardy
 
 ```bash
-cardy
+cardy                # console (the same as: cardy --ui console)
+cardy --ui web       # browser page
 ```
 
-*(You can also run `python -m cardy`. To plug in a custom engine implementation, pass `--engine-factory module.path:callable` or set `CARDY_ENGINE_FACTORY`.)*
+`python -m cardy` works in place of `cardy`. Run it from the repository root, where the `configs/` folder is. You need at least 2 players, on one machine or on one network. Console and web players can join the same game.
 
-Follow the interactive prompts:
-1. Choose `1` (**Host a game**).
-2. Enter the config path: `configs/sample.json`.
-3. Enter your host username (e.g., `Alice`).
-4. Enter the bind host:
-   - Press **Enter** to accept `[127.0.0.1]` when testing locally on one machine.
-   - Enter `0.0.0.0` (or pass `--bind-host 0.0.0.0`) when allowing remote players on other PCs to connect over your LAN IP.
-5. Enter the bind port (press **Enter** for `[0 for auto]`, or pick a specific port such as `5000`).
-6. Note the printed **`join address: <host>:<port>`** (if you bound `0.0.0.0`, share your machine's LAN IP and the printed port with remote players).
+| Option | Meaning |
+|---|---|
+| `--ui console` / `--ui web` | Interface to start. Default: `console`. |
+| `--bind-host HOST` | Address the game server listens on when you host. Default: `127.0.0.1`. |
+| `--bind-port PORT` | Port of the game server when you host. Default: `0`, any free port. |
+| `--join-host HOST` | Host address offered when you join. |
+| `--web-port PORT` | Local port of the web page. Default: `0`, any free port. |
+| `--no-browser` | Print the web address without opening a browser. |
 
-### 2. Join the Game (Player 2+)
+`cardy --help` lists the rest.
 
-In a second terminal (or on another PC with Cardy installed):
+### Playing over a network
+
+The default `127.0.0.1` accepts players from the same machine only. To let other machines join, the host adds `--bind-host 0.0.0.0`:
 
 ```bash
-cardy
+cardy --bind-host 0.0.0.0
+cardy --ui web --bind-host 0.0.0.0
 ```
 
-*(Or `python -m cardy`.)*
+The others join with the host machine's LAN IP and the game server's port.
 
-Follow the interactive prompts:
-1. Choose `2` (**Join a game**).
-2. Enter the server IP/host (e.g., `127.0.0.1` locally, or the host's LAN IP).
-3. Enter the server port printed by the host.
-4. Enter your username (e.g., `Bob`).
+## Playing in the Console
 
-### 3. Start & Play
+To host:
 
-- In the host terminal's lobby prompt (`Lobby command (start/refresh/quit): `):
-  - Enter `refresh` to redraw the lobby list after players connect.
-  - Enter `start` once at least `min_players` (2 by default) have joined.
-- During gameplay:
-  - Each player sees their own private hand, the top card and count on the table pile, opponent card counts, and whose turn it is.
-  - On your turn, enter the **1-based card number** (e.g., `1`) or **card ID** (e.g., `card-009`) to play a card onto the table, or `q` to quit.
-  - The game ends automatically when a player empties their hand (or `max_turns` / fewer than 2 players is reached) and displays the winner.
+1. Start `cardy` and choose `1` (**Host a game**).
+2. Enter a config path, such as `configs/taki.json`.
+3. Enter your username.
+4. Enter the bind host and port, or press **Enter** for the defaults.
+5. Give the other players the host and port from the `join address:` line.
 
----
+To join, choose `2` (**Join a game**) and enter the host, the port and your username.
+
+Then:
+
+- In the host's lobby prompt, enter `refresh` to redraw the player list, `start` to begin once at least 2 players are in, or `quit` to leave.
+- On your turn, enter a card's number, label or card id to play it.
+- Enter an action's name, such as `draw` or `pass`, to take that action.
+- When the game asks you to choose, enter the option's number or name.
+- Enter `q` to quit.
+
+## Playing in the Browser
+
+Each player installs with `".[web]"` and runs their own `cardy --ui web`. It prints a `Cardy web UI:` address and opens it in your browser. The page is served to your own machine only, and the address holds a secret token, so use the whole address.
+
+1. To host, pick a game under **Host a game**, enter your name and press **Host**. The list holds the config files in the `configs/` folder.
+2. To join, enter the host address, the port and your name under **Join a game**.
+3. The lobby shows the server's address and the players. The host presses **Start**.
+4. On your turn, click a card to select it, then press an action button. A double-click plays a card at once. Choices open in a dialog.
+
+Closing the page, or pressing `Ctrl+C` in the terminal, ends the program.
+
+If the web packages are not installed, `cardy --ui web` prints how to install them and exits with code 2.
+
+## Playing Taki Core
+
+[`configs/taki.json`](configs/taki.json) has 92 cards in four colors: red, blue, green and yellow. Each color has two each of `1`, `3` to `9`, Stop, Change Direction (`REV`) and Plus (`+`). There are also four Change Color cards (`WILD`). Each player gets 8 cards, and a number card opens the table.
+
+On your turn, do one of these:
+
+- Play one card that matches the top card by color or by value. After a Change Color, match the chosen color.
+- Draw one card. This ends your turn.
+
+Special cards:
+
+- **Stop:** the next player misses a turn.
+- **Change Direction:** play goes the other way. With 2 players, you play again.
+- **Plus:** you play again.
+- **Change Color:** can be played on any card. You then choose the color.
+
+When the draw pile runs out, the table cards under the top card are shuffled into a new draw pile. If no card can be drawn at all, you may `pass`.
 
 ## Playing President
 
@@ -126,7 +155,7 @@ Cardy ships a President ruleset in [`configs/president.json`](configs/president.
 
 1. From the repository root, start `cardy` and choose `1` (**Host a game**).
 2. At the config prompt, enter `configs/president.json`. Cardy prints `Loaded config 'president' (players: 2-4, deck: 52, hand: 13).`
-3. Enter a username, then the bind host and port as in [Running the MVP](#running-the-mvp). Pass `--bind-port 5000` to `cardy` to make a fixed port the default at that prompt.
+3. Enter a username, then the bind host and port as in [Playing in the console](#playing-in-the-console). Pass `--bind-port 5000` to `cardy` to make a fixed port the default at that prompt.
 4. Note the printed `join address: <host>:<port>`.
 5. The other players run `cardy`, choose `2` (**Join a game**), and enter the host, the port and a username.
 6. When at least 2 players are in the lobby, the host enters `start`.
@@ -195,40 +224,128 @@ Not implemented: playing several cards at once, President/Scum roles, and card e
 
 ---
 
-## Configuration (`configs/sample.json`)
+## Writing a Config
+
+This is a complete config for a small game. Save it as `configs/shapes.json` and host it.
 
 ```json
 {
-  "game_name": "cardy",
-  "deck_size": 52,
-  "initial_hand_size": 5,
+  "game_name": "shapes",
+  "deck_size": 24,
+  "initial_hand_size": 4,
   "min_players": 2,
   "max_players": 4,
-  "end_condition": "empty_hand",
-  "max_turns": null,
-  "shuffle_seed": null
+  "deck": {
+    "groups": [
+      {"for_each": {"shape": ["circle", "square", "star"], "size": ["1", "2"]}, "copies": 4}
+    ]
+  },
+  "card_display": {
+    "corner_template": "{size}",
+    "center_template": "{shape}",
+    "short_template": "{shape} {size}",
+    "label_template": "{shape}, size {size}",
+    "center_maps": {"shape": {"circle": "●", "square": "■", "star": "★"}},
+    "accent_attr": "shape",
+    "accent_colors": {"circle": "#99221e", "square": "#234f7a", "star": "#28613b"},
+    "badge_map": {"shape": {"star": "AGAIN"}}
+  },
+  "rules": {
+    "actions": {
+      "play": {
+        "label": "Play",
+        "min_cards": 1,
+        "max_cards": 1,
+        "guards": [
+          {
+            "check": "top_card == null or card.shape == top_card.shape or card.size == top_card.size",
+            "error": "INVALID_CARD",
+            "message": "Match the shape or the size."
+          }
+        ],
+        "effects": [
+          {"do": "move_cards"},
+          {"if": "card.shape == 'star'", "then": [{"do": "repeat_turn"}]}
+        ]
+      },
+      "pass": {"label": "Pass", "effects": []}
+    }
+  }
 }
 ```
 
-- `deck_size`: Total number of blank cards generated (`> 0`).
-- `initial_hand_size`: Cards dealt to each player (`initial_hand_size * max_players <= deck_size`).
-- `min_players` / `max_players`: Player count bounds (`min_players >= 2`).
-- `end_condition`: Currently `"empty_hand"`.
-- `max_turns`: Optional turn limit (`null` for unlimited).
-- `shuffle_seed`: Optional integer seed for deterministic shuffles (`null` for random).
+### Fields
 
----
+| Field | Meaning |
+|---|---|
+| `deck_size` | Required. Number of cards. It must equal the number of cards in `deck`. |
+| `initial_hand_size` | Required. Cards dealt to each player. `initial_hand_size * max_players` cannot exceed `deck_size`. |
+| `min_players`, `max_players` | Required. At least 2. |
+| `game_name` | Name of the game. Default: `cardy`. |
+| `end_condition` | Only `"empty_hand"`, the default. |
+| `max_turns` | Turn limit, or `null` for none. |
+| `shuffle_seed` | Integer for a repeatable shuffle, or `null` for a random one. |
+| `deck` | A list of cards, each an object of text attributes, or `{"groups": [...]}`. `null` gives blank cards. |
+| `card_display` | How cards look. See below. |
+| `rules` | The game's rules. Without it, a turn is playing any one card. |
+
+### `card_display`
+
+Every slot is optional. In a template, `{name}` stands for the card's attribute `name`.
+
+| Slot | Meaning |
+|---|---|
+| `corner_template` | Text in the card's corner (web). |
+| `center_template` | Text in the middle of the card (web). |
+| `short_template` | Short name, used in the console and in the last action. |
+| `label_template` | Full name of the card (web tooltip). |
+| `display_maps` | Replaces attribute values with other text, in all four templates. |
+| `center_maps` | Replacements for `center_template` only. |
+| `symbol_maps` | Replacements for `center_template` and `short_template`. |
+| `badge_map` | Small labels for cards with a given value: a text or a list of texts. |
+| `accent_attr` | The attribute that picks the card's color (web). |
+| `accent_colors` | A `#rrggbb` color for each value of `accent_attr`, with an optional `default`. |
+
+A map is written as `{attribute: {value: text}}`.
+
+### `rules`
+
+Only `actions` is required.
+
+| Section | Meaning |
+|---|---|
+| `actions` | What a player can do: `label`, `min_cards`, `max_cards`, `guards` (conditions) and `effects`. |
+| `choices` | Questions to a player: `prompt`, `options` and `effects`. |
+| `setup` | Effects run after the deal. |
+| `vars` | Values the game remembers. |
+| `turn` | `skip_tagged` names a player tag whose holders miss their turns. |
+| `orderings` | Ranked lists of values, to compare cards. |
+| `triggers` | `on_player_removed`: effects run when a player leaves. |
+| `public_state_view` | Values shown to every player. |
+
+The effects are `move_cards`, `clear_pile`, `draw_cards`, `recycle_pile`, `deal_to_pile`, `set_var`, `add_player_tag`, `remove_player_tag`, `clear_all_player_tags`, `repeat_turn`, `set_turn`, `advance_turn`, `skip_turns`, `reverse_direction`, `request_choice` and `clear_choice`. An effect can also be `{"if": ..., "then": [...], "else": [...]}`. The shipped configs are examples.
+
+A mistake in the config is reported when you host, with the place in the file.
 
 ## Running Tests
 
-Install `pytest` and run the unit and integration test suite from the repository root:
+From the repository root:
 
 ```bash
+pip install -e ".[web,web-dev]"
 pip install pytest
 pytest
 ```
 
----
+## What Is Not In Yet
+
+Planned for Sprint 4:
+
+- The `Taki` and `Super Taki` cards: playing a sequence of cards of one color in a single turn, and closing it.
+- Stacking `+2` cards.
+- The `King` and `+3` cards.
+- A more polished interface: graphic design, animations and "play again" from the web page.
+- Hardening for the final submission.
 
 ## License
 
