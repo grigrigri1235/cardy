@@ -162,8 +162,8 @@ class GameAction:
     """Unified action issued by a player.
 
     ``action_type`` is the ``action_type`` of an ``AvailableAction``, or
-    ``ACTION_CHOOSE``. The President rules use ``ACTION_PLAY`` and
-    ``ACTION_PASS``. For play, ``payload``
+    ``ACTION_CHOOSE``. ``ACTION_PLAY`` and ``ACTION_PASS`` are the
+    deprecated built-in types. For play, ``payload``
     is ``{"card_ids": [str, ...]}`` (not empty, unique, non-empty strings).
     For pass, ``payload`` is ``{}``. The payload is deep-frozen on construction:
     mappings become read-only proxies over a copy, lists become tuples, sets become frozensets.
