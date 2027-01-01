@@ -234,7 +234,7 @@ class BlockRun:
         for index, player in enumerate(self.state.players):
             if player.player_id == player_id:
                 return index
-        raise self.fail(f"unknown player {player_id!r}", "player")
+        raise self.fail("unknown player", "player")
 
     def set_player(self, index: int, **changes: object) -> None:
         players = list(self.state.players)

@@ -188,3 +188,27 @@ def test_results_not_known_at_load_pass():
 def test_the_interpreter_checks_the_rules_when_built():
     with pytest.raises(InvalidConfigError):
         RuleInterpreter(config(changed("actions", {})))
+
+
+def nested(levels, branch="then"):
+    """A setup with *levels* ``if`` effects inside each other."""
+    effects = []
+    for _ in range(levels):
+        effects = [{"if": True, "then": [], "else": [], branch: effects}]
+    return {"actions": {"go": {"effects": []}}, "setup": effects}
+
+
+@pytest.mark.parametrize("branch", ["then", "else"])
+def test_32_if_levels_pass_and_33_are_rejected_with_the_path(branch):
+    validate_rules(config(nested(32, branch)))
+    with pytest.raises(InvalidConfigError) as caught:
+        validate_rules(config(nested(33, branch)))
+    assert "rules.setup[0]" + f".{branch}[0]" * 32 in str(caught.value)
+
+
+def test_very_deep_nesting_is_rejected_without_a_recursion_error():
+    loaded = config(None)
+    # GameConfig can't freeze rules this deep, so hand them straight to the checker.
+    object.__setattr__(loaded, "rules", nested(400))
+    with pytest.raises(InvalidConfigError):
+        validate_rules(loaded)
