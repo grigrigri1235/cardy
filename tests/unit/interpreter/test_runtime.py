@@ -40,11 +40,12 @@ def ids(cards):
     return [card.card_id for card in cards]
 
 
-def test_registry_has_the_wave_1_blocks():
+def test_registry_has_the_blocks():
     assert set(PRIMITIVE_REGISTRY) == {
         "move_cards", "clear_pile", "set_var", "add_player_tag",
         "remove_player_tag", "clear_all_player_tags", "repeat_turn",
-        "set_turn", "advance_turn",
+        "set_turn", "advance_turn", "deal_to_pile", "draw_cards", "recycle_pile",
+        "skip_turns", "reverse_direction", "request_choice", "clear_choice",
     }
 
 

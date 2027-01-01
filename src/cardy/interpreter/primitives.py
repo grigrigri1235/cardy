@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from cardy.contracts.engine import freeze_custom_state
+from cardy.contracts.engine import ChoiceOption, PendingChoice, freeze_custom_state
 from cardy.engine.model import Card, Deck, Hand, Table
 
 if TYPE_CHECKING:
@@ -33,8 +33,8 @@ class TurnPlan:
 class Argument:
     """One argument of a block.
 
-    ``kind`` is ``"name"`` (a plain string) or ``"expr"`` (an expression, or a
-    JSON null, bool or int). ``default`` is the JSON value used when the
+    ``kind`` is ``"name"`` (a plain string), ``"bool"`` (a JSON bool) or
+    ``"expr"`` (an expression, or a JSON null, bool or int). ``default`` is the JSON value used when the
     argument is left out. For ``"expr"``, ``result`` is the type that fits:
     ``"cards"`` is ``"list"``, a player is ``"string"``, a count is ``"int"``
     and ``"value"`` is null, bool, int or string. ``choices`` limits a name.
@@ -156,6 +156,75 @@ def _clear_all_player_tags(run: BlockRun) -> None:
         run.set_player(index, tags=kept)
 
 
+# --- draw pile ----------------------------------------------------------------
+# ``deck.cards[0]`` is drawn next. The top of the table is its last card.
+
+
+def _at_least(run: BlockRun, argument: str, minimum: int) -> int:
+    number = run.value(argument)
+    if type(number) is not int or number < minimum:
+        raise run.fail(f"needs an int of at least {minimum}", argument)
+    return number
+
+
+def _recycle(run: BlockRun, keep_top: int, shuffle: bool) -> None:
+    """Put all but the top *keep_top* table cards behind the draw pile."""
+    table = run.state.table.cards
+    if len(table) <= keep_top:
+        return
+    cut = len(table) - keep_top
+    moved = list(table[:cut])
+    if shuffle:
+        run.rng.shuffle(moved)
+    _set_pile(run, "table", None, table[cut:])
+    _set_pile(run, "deck", None, run.state.deck.cards + tuple(moved))
+
+
+def _recycle_pile(run: BlockRun) -> None:
+    # The only pair of piles there is; reading the names checks them.
+    run.name("from")
+    run.name("to")
+    _recycle(run, _at_least(run, "keep_top", 0), run.flag("shuffle"))
+
+
+def _draw_cards(run: BlockRun) -> None:
+    index = run.player_index()
+    count = _at_least(run, "count", 1)
+    keep_top = _at_least(run, "keep_top", 0)
+    auto_recycle = run.flag("auto_recycle")
+    for _ in range(count):
+        if not run.state.deck.cards and auto_recycle:
+            _recycle(run, keep_top, True)
+        if not run.state.deck.cards:
+            return
+        drawn, *rest = run.state.deck.cards
+        _set_pile(run, "deck", None, tuple(rest))
+        _set_pile(run, "hand", index, run.state.players[index].hand.cards + (drawn,))
+
+
+def _deal_to_pile(run: BlockRun) -> None:
+    target = run.name("to")
+    count = _at_least(run, "count", 1)
+    reshuffle = run.flag("reshuffle_rejected")
+    deck = run.state.deck.cards
+    passed: list[Card] = []
+    rejected: list[Card] = []
+    for card in deck:
+        if len(passed) == count:
+            break
+        (passed if run.passes("where", card) else rejected).append(card)
+    if len(passed) < count:
+        raise run.fail(f"only {len(passed)} of {count} cards can be dealt", "where")
+    unseen = list(deck[len(passed) + len(rejected) :])
+    if rejected and reshuffle:
+        rest = rejected + unseen
+        run.rng.shuffle(rest)
+    else:
+        rest = unseen + rejected
+    _set_pile(run, "deck", None, tuple(rest))
+    _set_pile(run, target, None, _pile(run, target, None) + tuple(passed))
+
+
 # --- turn plan ----------------------------------------------------------------
 
 
@@ -179,9 +248,56 @@ def _advance_turn(run: BlockRun) -> None:
     run.plan = TurnPlan("advance", count, skip_tagged)
 
 
+def _skip_turns(run: BlockRun) -> None:
+    count = _at_least(run, "count", 1)
+    plan = run.plan
+    if plan is not None and plan.mode == "advance":
+        run.plan = replace(plan, steps=plan.steps + count)
+    else:
+        skip_tagged = run.rules.get("turn", {}).get("skip_tagged")
+        run.plan = TurnPlan("advance", 1 + count, skip_tagged)
+
+
+def _reverse_direction(run: BlockRun) -> None:
+    run.state = replace(run.state, turn_direction=-run.state.turn_direction)
+
+
+# --- choices ------------------------------------------------------------------
+# A requested choice is stored in ``state.pending_choice``. The engine drops it
+# if the game ends, and otherwise hands the turn to the chooser.
+
+
+def _request_choice(run: BlockRun) -> None:
+    choice_id = run.name("choice_id")
+    choice = run.rules.get("choices", {}).get(choice_id)
+    if choice is None:
+        raise run.fail(f"unknown choice '{choice_id}'", "choice_id")
+    if run.state.pending_choice is not None:
+        raise run.fail("a choice is already requested", "choice_id")
+    player_id = run.state.players[run.player_index()].player_id
+    options = tuple(
+        ChoiceOption(
+            option["value"],
+            option.get("label", option["value"]),
+            option.get("accent_hex"),
+        )
+        for option in choice["options"]
+    )
+    run.state = replace(
+        run.state,
+        pending_choice=PendingChoice(choice_id, player_id, choice["prompt"], options),
+    )
+
+
+def _clear_choice(run: BlockRun) -> None:
+    run.state = replace(run.state, pending_choice=None)
+
+
 _PLAYER = Argument("expr", required=True, result="string")
 _TAG = Argument("name", required=True)
 _PILES = ("hand", "table", "deck")
+_COUNT = Argument("expr", default=1, result="int", minimum=1)
+_KEEP_TOP = Argument("expr", default=1, result="int", minimum=0)
 
 PRIMITIVE_REGISTRY: Mapping[str, Primitive] = MappingProxyType(
     {
@@ -228,6 +344,48 @@ PRIMITIVE_REGISTRY: Mapping[str, Primitive] = MappingProxyType(
                 "skip_tagged": Argument("name"),
             },
             places=frozenset({"actions", "choices", "on_player_removed"}),
+        ),
+        "deal_to_pile": Primitive(
+            _deal_to_pile,
+            {
+                "to": Argument("name", required=True, choices=("table",)),
+                "count": _COUNT,
+                "where": Argument("expr", default=True, result="bool"),
+                "reshuffle_rejected": Argument("bool", default=True),
+            },
+        ),
+        "draw_cards": Primitive(
+            _draw_cards,
+            {
+                "player": _PLAYER,
+                "count": _COUNT,
+                "auto_recycle": Argument("bool", default=False),
+                "keep_top": _KEEP_TOP,
+            },
+        ),
+        "recycle_pile": Primitive(
+            _recycle_pile,
+            {
+                "from": Argument("name", required=True, choices=("table",)),
+                "to": Argument("name", required=True, choices=("deck",)),
+                "keep_top": _KEEP_TOP,
+                "shuffle": Argument("bool", default=True),
+            },
+        ),
+        "skip_turns": Primitive(
+            _skip_turns, {"count": _COUNT}, places=frozenset({"actions", "choices"})
+        ),
+        "reverse_direction": Primitive(_reverse_direction),
+        "request_choice": Primitive(
+            _request_choice,
+            {
+                "choice_id": Argument("name", required=True, declared_in="choices"),
+                "player": Argument("expr", default="player_id", result="string"),
+            },
+            places=frozenset({"actions", "choices"}),
+        ),
+        "clear_choice": Primitive(
+            _clear_choice, places=frozenset({"actions", "choices"})
         ),
     }
 )
