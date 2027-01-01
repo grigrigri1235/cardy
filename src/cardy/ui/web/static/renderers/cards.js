@@ -21,6 +21,14 @@ function span(className, text) {
   return node;
 }
 
+// A label with its small symbol under it; `symbol` may be empty.
+function cornerMark(className, label, symbol) {
+  const node = span(className, "");
+  node.append(span("card-corner-label", label));
+  if (symbol) node.append(span("card-corner-symbol", symbol));
+  return node;
+}
+
 function luminance(channels) {
   const [r, g, b] = channels.map((c) => {
     const s = c / 255;
@@ -75,11 +83,11 @@ export function renderCard(card, { playable = true, selected = false, onSelect, 
   }
 
   const center = symbol || corner;
-  node.append(span("card-corner", corner), span(`card-center${sizeClass(center)}`, center));
+  const small = symbol !== corner && graphemes(symbol) <= 2 ? symbol : "";
+  node.append(cornerMark("card-corner", corner, small),
+    span(`card-center${sizeClass(center)}`, center));
   for (const pill of pills) node.append(span("card-badge", pill));
-  if (symbol && symbol !== corner && graphemes(symbol) <= 2) {
-    node.append(span("card-corner-symbol", symbol));
-  }
+  node.append(cornerMark("card-corner is-bottom", corner, small));
 
   if (!onSelect) {
     node.disabled = true;

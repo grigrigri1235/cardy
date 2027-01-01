@@ -681,7 +681,7 @@ main {
   inset: 100% 0 calc(-1 * var(--lift, 0px));
 }
 
-/* Cards: corner label, centre piece, badges and corner mark, top to bottom. */
+/* Cards: corner mark, centre piece, badges and the mark again turned, top to bottom. */
 
 .card {
   --card-accent: var(--ink);
@@ -718,20 +718,34 @@ main {
 }
 
 .card-corner {
+  display: flex;
+  flex-direction: column;
   flex-shrink: 0;
   align-self: flex-start;
+  align-items: center;
+  min-width: 20px;
   max-width: 100%;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 0.95;
+}
+
+.card-corner.is-bottom { align-self: flex-end; transform: rotate(180deg); }
+
+/* The padding keeps letter tails from being cut off with the long labels. */
+.card-corner-label {
+  max-width: 100%;
+  margin-block: -0.12em;
+  padding-block: 0.12em;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 17px;
-  font-weight: 700;
 }
 
 .card-corner-symbol {
-  flex-shrink: 0;
-  align-self: flex-end;
-  font-size: 15px;
+  margin-top: 1px;
+  font-size: 13px;
+  font-weight: 400;
 }
 
 .card-center {
@@ -951,12 +965,15 @@ main {
 
   .card { padding: 5px 6px; }
   .card-corner { font-size: 14px; }
-  .card-corner-symbol { font-size: 12px; }
+  .card-corner-symbol { font-size: 11px; }
   .card-center { font-size: 24px; }
   .card-center.is-long { font-size: 15px; }
   .card-center.is-xlong { font-size: 11px; }
   .card.has-badge { gap: 0; }
+  .card.has-badge .card-center:not(.is-long, .is-xlong) { font-size: 20px; }
   .card-badge { padding: 0 2px; font-size: 8px; letter-spacing: 0; }
+  /* Two badges leave no room for the repeat of the corner on a small card. */
+  .card-badge ~ .card-badge ~ .card-corner.is-bottom { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
