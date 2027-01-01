@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 from pathlib import Path
@@ -116,6 +117,32 @@ def test_static_files(bridge):
 )
 def test_static_never_leaves_its_folder(bridge, path):
     assert make(bridge).get(f"/static/{path}").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["%5C%5Cevil.example%5Cshare%5Cx", "//evil.example/share/x", "C:/evil.example"],
+)
+def test_static_request_text_is_not_looked_up(bridge, monkeypatch, path):
+    client = make(bridge)
+    looked_up = []
+    for name in ("stat", "lstat"):
+
+        def spy(target, *args, real=getattr(os, name), **kwargs):
+            looked_up.append(str(target))
+            return real(target, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, spy)
+    assert client.get(f"/static/{path}").status_code == 404
+    assert [seen for seen in looked_up if "evil.example" in seen] == []
+
+
+def test_static_file_in_a_subfolder(bridge, static):
+    (static / "sub").mkdir()
+    (static / "sub" / "part.js").write_text("export {};")
+    response = make(bridge).get("/static/sub/part.js")
+    assert response.text == "export {};"
+    assert response.headers["content-type"].startswith("text/javascript")
 
 
 def test_post_needs_an_allowed_origin(bridge):

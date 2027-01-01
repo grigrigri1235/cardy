@@ -59,15 +59,31 @@ async def _error_response(request: Request, exc: _RequestError) -> Response:
     )
 
 
-def _read_static(path: str) -> Response:
+def _static_files() -> dict[str, Path]:
+    """Map each servable name to its file, by listing ``STATIC_DIR``.
+
+    Names are relative, with forward slashes. A link that leads outside the
+    folder is left out.
+    """
+    root = STATIC_DIR.resolve()
+    files = {}
+    for folder, _, names in os.walk(root):
+        for name in names:
+            path = Path(folder, name)
+            if path.resolve().is_relative_to(root) and path.is_file():
+                files[path.relative_to(root).as_posix()] = path
+    return files
+
+
+def _read_static(name: str) -> Response:
     """Serve a file from ``STATIC_DIR``, and nothing outside it."""
+    # The request text is only compared with listed names. Joining it to a path
+    # would let a Windows network path make the machine contact another one.
     try:
-        root = STATIC_DIR.resolve()
-        target = (root / path).resolve()
-        found = target.is_relative_to(root) and target.is_file()
+        target = _static_files().get(name)
     except (OSError, ValueError):
-        found = False
-    if not found:
+        target = None
+    if target is None:
         raise _RequestError(404, "NOT_FOUND", "File not found.")
     media_type = _MEDIA_TYPES.get(target.suffix) or mimetypes.guess_type(target.name)[0]
     return Response(
