@@ -1,9 +1,9 @@
-"""Audit that keeps the rules of any one game out of the core code (#130).
+"""Audit that keeps the rules of any one game out of the core code (#130, #152).
 
-Python files under ``src/cardy`` are read as AST, so ``#`` comments are not
-scanned but docstrings are. JS files under ``ui/web/static`` are read as text.
-Known leaks are listed in ``ALLOWLIST`` until the issue named there removes
-them; #152 empties the list and drops the ``@v02-compat`` skip.
+Every ``.py`` file under ``src/cardy`` is read as AST, so ``#`` comments are not
+scanned but docstrings are. Every line of every ``.js`` file under
+``src/cardy/ui/web/static`` is read as text, comments included. Both searches
+include subfolders. No file, line or rule is exempt.
 """
 
 from __future__ import annotations
@@ -23,11 +23,6 @@ class Leak(NamedTuple):
     line: int
     rule: str
     text: str
-
-
-# Path under src/cardy/ -> rules that file may still break. No Python file may;
-# the only exemption left is the ``@v02-compat`` block in app.js.
-ALLOWLIST: dict[str, set[str]] = {}
 
 
 def _words(*words: str) -> str:
@@ -69,9 +64,6 @@ _JS_RULES = (
         ),
     ),
     ("legacy-symbol", _LEGACY),
-)
-_COMPAT_BLOCK = re.compile(
-    r"//[ \t]*@v02-compat-start\b.*?//[ \t]*@v02-compat-end\b", re.DOTALL
 )
 
 
@@ -200,9 +192,6 @@ def find_python_leaks(source: str, rel_path: str) -> list[Leak]:
 
 def find_js_leaks(source: str, rel_path: str) -> list[Leak]:
     """Return the leaks in one JS file, given its path under src/cardy."""
-    if rel_path.rsplit("/", 1)[-1] == "app.js":
-        # Blank the old-protocol block but keep the line numbers.
-        source = _COMPAT_BLOCK.sub(lambda m: "\n" * m.group().count("\n"), source)
     return [
         Leak(rel_path, number, rule, match.group())
         for number, line in enumerate(source.split("\n"), start=1)
@@ -211,36 +200,57 @@ def find_js_leaks(source: str, rel_path: str) -> list[Leak]:
     ]
 
 
-def _scan_tree() -> list[Leak]:
-    python_files = sorted(SOURCE_ROOT.rglob("*.py"))
-    assert python_files, f"no Python files found under {SOURCE_ROOT}"
-    js_files = sorted((SOURCE_ROOT / "ui" / "web" / "static").rglob("*.js"))
+def _scan_tree(source_root: Path) -> list[Leak]:
+    """Return the leaks in all Python and static JS files of a cardy package."""
+    python_files = sorted(source_root.rglob("*.py"))
+    assert python_files, f"no Python files found under {source_root}"
+    static_root = source_root / "ui" / "web" / "static"
+    js_files = sorted(static_root.rglob("*.js"))
+    assert js_files, f"no JS files found under {static_root}"
     leaks: list[Leak] = []
     for paths, find in ((python_files, find_python_leaks), (js_files, find_js_leaks)):
         for path in paths:
-            rel_path = path.relative_to(SOURCE_ROOT).as_posix()
+            rel_path = path.relative_to(source_root).as_posix()
             leaks.extend(find(path.read_text(encoding="utf-8"), rel_path))
     return leaks
 
 
-def test_core_code_has_no_new_game_specific_leaks() -> None:
-    new = [
+def test_core_code_has_no_game_specific_leaks() -> None:
+    found = [
         f"src/cardy/{leak.rel_path}:{leak.line}: [{leak.rule}] {leak.text}"
-        for leak in _scan_tree()
-        if leak.rule not in ALLOWLIST.get(leak.rel_path, set())
+        for leak in _scan_tree(SOURCE_ROOT)
     ]
-    assert not new, "game-specific code leaked into the core:\n" + "\n".join(new)
+    assert not found, "game-specific code leaked into the core:\n" + "\n".join(found)
 
 
-def test_every_allowlist_entry_still_matches_a_leak() -> None:
-    present = {(leak.rel_path, leak.rule) for leak in _scan_tree()}
-    stale = [
-        f"{rel_path}: {rule}"
-        for rel_path, rules in sorted(ALLOWLIST.items())
-        for rule in sorted(rules)
-        if (rel_path, rule) not in present
-    ]
-    assert not stale, "delete these stale ALLOWLIST entries:\n" + "\n".join(stale)
+def _write_tree(root: Path, files: dict[str, str]) -> None:
+    for rel_path, source in files.items():
+        path = root / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+
+def test_scan_covers_python_and_js_files_in_all_subfolders(tmp_path: Path) -> None:
+    files = {
+        "top.py": "card.rank",
+        "engine/deep/er/nested.py": "card.rank",
+        "ui/web/static/top.js": "card.rank;",
+        "ui/web/static/deep/er/nested.js": "card.rank;",
+    }
+    _write_tree(tmp_path, files)
+    assert {leak.rel_path for leak in _scan_tree(tmp_path)} == set(files)
+
+
+@pytest.mark.parametrize(
+    ("present", "missing"),
+    [("ui/web/static/app.js", "Python"), ("engine/model.py", "JS")],
+)
+def test_scan_fails_when_it_finds_no_files_of_one_kind(
+    tmp_path: Path, present: str, missing: str
+) -> None:
+    _write_tree(tmp_path, {present: ""})
+    with pytest.raises(AssertionError, match=f"no {missing} files found"):
+        _scan_tree(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -355,14 +365,13 @@ def test_harmless_js_is_not_reported(source: str) -> None:
     assert find_js_leaks(source, "ui/web/static/sample.js") == []
 
 
-def test_only_the_compat_block_of_app_js_is_skipped() -> None:
+@pytest.mark.parametrize("name", ["app.js", "other.js"])
+def test_js_between_compat_markers_is_reported(name: str) -> None:
     source = (
         "// @v02-compat-start\ncard.rank;\n// @v02-compat-end\ncard.suit;\n"
     )
-
-    def lines(text: str, name: str) -> list[int]:
-        return [leak.line for leak in find_js_leaks(text, f"ui/web/static/{name}")]
-
-    assert lines(source, "app.js") == [4]
-    assert lines(source, "other.js") == [2, 4]
-    assert lines("// @v02-compat-start\ncard.rank;\n", "app.js") == [2]
+    leaks = find_js_leaks(source, f"ui/web/static/{name}")
+    assert [(leak.line, leak.rule) for leak in leaks] == [
+        (2, "card-attribute"),
+        (4, "card-attribute"),
+    ]
