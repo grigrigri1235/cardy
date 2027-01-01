@@ -8,6 +8,7 @@ time.
 
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import replace
 from typing import Any
@@ -27,6 +28,7 @@ from cardy.contracts.engine import (
 )
 from cardy.contracts.errors import (
     InvalidActionError,
+    InvalidConfigError,
     InvalidCardError,
     OutOfTurnError,
     PlayerNotFoundError,
@@ -35,6 +37,7 @@ from cardy.engine import rules, setup
 from cardy.engine.adapter import EngineAdapter, make_engine
 from cardy.engine.model import Card, GameState
 from cardy.interpreter.runtime import EffectRun, RuleInterpreter
+from cardy.ui.start_screen import run_start_screen
 from tests.doubles.fake_engine_functions import FakeEngineFunctions
 
 ROUND_ONE = [("player-5", "Alice"), ("player-9", "Bob"), ("player-12", "Cara")]
@@ -497,3 +500,65 @@ def test_engine_factory_spec_resolves_to_make_engine() -> None:
 
     factory = _load_engine_factory("cardy.engine.adapter:make_engine")
     assert factory is make_engine
+
+
+# --- hooks are no longer supported (#135) ---------------------------------------
+
+
+@pytest.mark.parametrize("rule_set", [None, {"actions": {"wait": {"effects": []}}}])
+def test_a_config_with_hooks_is_rejected(rule_set: dict | None) -> None:
+    config = _config(hooks={"check_end": "os.path:join"}, rules=rule_set)
+    with pytest.raises(InvalidConfigError, match="check_end"):
+        EngineAdapter(config)
+
+
+def test_empty_hooks_are_accepted() -> None:
+    assert make_engine(_config(hooks={})).get_state().phase is GamePhase.LOBBY
+
+
+def test_config_without_rules_plays_like_sprint_one() -> None:
+    engine = EngineAdapter(_config(initial_hand_size=3, shuffle_seed=1))
+    engine.start_game(ROUND_ONE[:2])
+    engine.handle_action(PlayCardAction(*_active_card(engine.get_state())))
+    active = engine.get_state().active_player_id
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(GameAction(active, "pass", {}))
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(
+            GameAction(active, "play", {"card_ids": _hands(engine.get_state())[active][:2]})
+        )
+
+
+def test_hosting_with_hooks_prints_error_not_traceback(tmp_path) -> None:
+    cfg = tmp_path / "bad_hooks.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "game_name": "bad",
+                "deck_size": 12,
+                "initial_hand_size": 3,
+                "min_players": 2,
+                "max_players": 4,
+                "end_condition": "empty_hand",
+                "max_turns": None,
+                "shuffle_seed": None,
+                "hooks": {"check_end": "no_such_module_xyz:f"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    answers = iter(["1", str(cfg), "Alice", "127.0.0.1", "0", "back", "3"])
+    outputs: list[str] = []
+
+    def input_fn(prompt: str = "") -> str:
+        outputs.append(prompt)
+        return next(answers)
+
+    result = run_start_screen(
+        engine_factory=make_engine, input_fn=input_fn, output_fn=outputs.append
+    )
+
+    assert result is None
+    assert any(
+        "Error starting host session" in line and "check_end" in line for line in outputs
+    )

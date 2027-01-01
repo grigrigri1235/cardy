@@ -164,7 +164,7 @@ def test_game_config_copy_and_pickle_round_trip():
         min_players=2,
         max_players=4,
         deck=[{"rank": str(i)} for i in range(4)],
-        hooks={"validate_action": "cardy.games.president:validate_action"},
+        hooks={"validate_action": "pkg.rules:validate_action"},
     )
     for clone in _round_trips(config):
         assert clone == config

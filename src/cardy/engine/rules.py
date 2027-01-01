@@ -6,8 +6,7 @@ All functions are pure: they never mutate *state*, they return a new
 Every action runs through one pipeline, ``handle_action``, driven by the
 ``rules`` of the game config: (1) guards, (2) dispatch, (3) effects on a copy
 of the rng, (4) ``turn_number`` and ``check_end``, (5) an open choice or the
-turn plan, then ``public_state`` and ``available_actions``. Configs with
-``hooks`` still take the old path at the end of this module.
+turn plan, then ``public_state`` and ``available_actions``.
 
 End reasons written to ``GameState.end_reason``:
 
@@ -26,11 +25,9 @@ import random
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING
 
 from cardy.contracts.engine import (
     ACTION_CHOOSE,
-    ACTION_PASS,
     ACTION_PLAY,
     CUSTOM_STATE_PASSED_PLAYERS,
     AvailableAction,
@@ -53,9 +50,6 @@ from cardy.interpreter.errors import (
 )
 from cardy.interpreter.primitives import TurnPlan
 from cardy.interpreter.runtime import EffectRun, RuleInterpreter
-
-if TYPE_CHECKING:
-    from cardy.engine.hooks import HookSet
 
 _log = logging.getLogger(__name__)
 
@@ -116,27 +110,20 @@ def play_card(state: GameState, player_id: str, card_id: str) -> GameState:
     to the next seat.
     """
     action = GameAction(player_id, ACTION_PLAY, {"card_ids": [card_id]})
-    if state.config.hooks:
-        from cardy.engine.hooks import DEFAULT_HOOKS
-
-        return handle_action(state, action, DEFAULT_HOOKS)
     return handle_action(state, action)
 
 
 def handle_action(
     state: GameState,
     action: GameAction,
-    interpreter: RuleInterpreter | HookSet | None = None,
+    interpreter: RuleInterpreter | None = None,
     rng: random.Random | None = None,
 ) -> GameState:
     """Run *action* through the five steps and return the new state.
 
-    ``interpreter=None`` means ``RuleInterpreter(state.config)``. A ``HookSet``
-    takes the old hook path instead. *rng* advances only when the call
-    succeeds. *state* is never changed.
+    ``interpreter=None`` means ``RuleInterpreter(state.config)``. *rng* advances
+    only when the call succeeds. *state* is never changed.
     """
-    if interpreter is not None and not isinstance(interpreter, RuleInterpreter):
-        return _handle_with_hooks(state, action, interpreter)
     if interpreter is None:
         interpreter = RuleInterpreter(state.config)
     rules = interpreter.rules
@@ -686,137 +673,6 @@ def _run_removal_rules(
         return run
 
 
-# === OLD HOOK PATH (configs with "hooks"): delete this whole section in #135 ===
-
-
-def _handle_with_hooks(
-    state: GameState, action: GameAction, hooks: HookSet
-) -> GameState:
-    """Generic checks, then the five hooks (see ``cardy.contracts.hooks``).
-
-    ``turn_number`` grows by 1 for a ``play``; a pass does not count.
-    """
-    if state.phase is not GamePhase.PLAYING:
-        raise InvalidActionError(
-            f"Cannot play card while game is in phase {state.phase.value}."
-        )
-    player_idx = _player_index(state, action.player_id)
-    if action.player_id != state.active_player_id:
-        raise OutOfTurnError(
-            f"It is '{state.active_player_id}'s turn, not '{action.player_id}'s."
-        )
-    if action.action_type not in (ACTION_PLAY, ACTION_PASS):
-        raise InvalidActionError(f"Unknown action type {action.action_type!r}.")
-    if action.action_type == ACTION_PLAY:
-        _check_play_cards(state.players[player_idx], action)
-
-    hooks.validate_action(state, action)
-    applied = hooks.apply_action(state, action)
-    applied = replace(applied, last_action=_last_action(state, action))
-    if action.action_type == ACTION_PLAY:
-        applied = replace(applied, turn_number=applied.turn_number + 1)
-    checked = hooks.check_end(applied)
-    if checked.phase is GamePhase.PLAYING:
-        checked = hooks.next_turn(checked, action)
-    return with_hook_actions(checked, hooks)
-
-
-def _last_action(before: GameState, action: GameAction) -> LastAction:
-    """Build the public record of *action*, using the hand from *before*.
-
-    Cards come from the state before the hooks ran, so the record stays right
-    even if ``apply_action`` cleared the table (a sub-round reset).
-    """
-    player = before.players[_player_index(before, action.player_id)]
-    cards: tuple[Card, ...] = ()
-    if action.action_type == ACTION_PLAY:
-        by_id = {card.card_id: card for card in player.hand.cards}
-        cards = tuple(by_id[card_id] for card_id in action.payload["card_ids"])
-    label = action.action_type.capitalize()
-    return LastAction(
-        player.player_id,
-        player.username,
-        action.action_type,
-        cards,
-        f"{player.username}: {label}",
-        action.payload,
-    )
-
-
-def with_hook_actions(state: GameState, hooks: HookSet) -> GameState:
-    """Offer ``play`` and ``pass`` as far as ``validate_action`` accepts them."""
-    found: list[AvailableAction] = []
-    player_id = state.active_player_id
-    if state.phase is GamePhase.PLAYING and player_id is not None:
-
-        def accepts(action_type: str, payload: Mapping) -> bool:
-            try:
-                hooks.validate_action(
-                    state, GameAction(player_id, action_type, payload)
-                )
-            except Exception:  # a hook may refuse with any error
-                return False
-            return True
-
-        hand = state.players[_player_index(state, player_id)].hand.cards
-        playable = tuple(
-            c.card_id
-            for c in hand
-            if accepts(ACTION_PLAY, {"card_ids": [c.card_id]})
-        )
-        if playable:
-            found.append(AvailableAction(ACTION_PLAY, "Play", playable, 1, 1))
-        if accepts(ACTION_PASS, {}):
-            found.append(AvailableAction(ACTION_PASS, "Pass"))
-    return replace(state, available_actions=tuple(found))
-
-
-def _remove_generic(state: GameState, player_id: str) -> GameState:
-    """Drop the player and fix ``active_player_id``; no end check."""
-    player_idx = _player_index(state, player_id)
-    new_players = state.players[:player_idx] + state.players[player_idx + 1 :]
-    if state.phase is not GamePhase.PLAYING:
-        return replace(state, players=new_players)
-
-    last_action = state.last_action
-    if last_action is not None and last_action.player_id == player_id:
-        # The record names a player who left the game, so drop it.
-        last_action = None
-    if state.active_player_id == player_id:
-        new_active = (
-            new_players[player_idx % len(new_players)].player_id
-            if new_players
-            else None
-        )
-    else:
-        new_active = state.active_player_id
-    return replace(
-        state,
-        players=new_players,
-        active_player_id=new_active,
-        last_action=last_action,
-    )
-
-
-def remove_player_with_hooks(
-    state: GameState, player_id: str, hooks: HookSet
-) -> GameState:
-    """Remove *player_id* from a game whose config has hooks.
-
-    Order: the generic removal (without ``check_end``); then, only if the game
-    is ``PLAYING``, ``hooks.on_player_removed(before, after, player_id)`` and
-    ``hooks.check_end``. In any other phase only the player is removed.
-    Raises ``PlayerNotFoundError`` for an unknown player.
-    """
-    updated = _remove_generic(state, player_id)
-    if state.phase is not GamePhase.PLAYING:
-        return updated
-    fixed = hooks.on_player_removed(state, updated, player_id)
-    return with_hook_actions(hooks.check_end(fixed), hooks)
-
-
-# === end of the old hook path ===
-
 __all__ = [
     "check_end",
     "handle_action",
@@ -825,6 +681,4 @@ __all__ = [
     "play_card",
     "refresh_view",
     "remove_player",
-    "remove_player_with_hooks",
-    "with_hook_actions",
 ]

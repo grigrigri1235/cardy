@@ -40,9 +40,9 @@ def test_blank_config_has_no_deck_or_hooks() -> None:
 
 def test_hooks_accepted_and_read_only() -> None:
     cfg = GameConfig.from_dict(
-        _base(hooks={"validate_action": "cardy.games.president:validate_action"})
+        _base(hooks={"validate_action": "pkg.rules:validate_action"})
     )
-    assert cfg.hooks == {"validate_action": "cardy.games.president:validate_action"}
+    assert cfg.hooks == {"validate_action": "pkg.rules:validate_action"}
     assert isinstance(cfg.hooks, MappingProxyType)
     with pytest.raises(TypeError):
         cfg.hooks["check_end"] = "a:b"  # type: ignore[index]
@@ -216,12 +216,12 @@ def test_round_trip_with_deck_and_hooks() -> None:
         deck=_full_deck(),
         deck_size=52,
         initial_hand_size=13,
-        hooks={"validate_action": "cardy.games.president:validate_action"},
+        hooks={"validate_action": "pkg.rules:validate_action"},
     )
     cfg = GameConfig.from_dict(data)
     out = cfg.to_dict()
     assert out["deck"] == _full_deck()
-    assert out["hooks"] == {"validate_action": "cardy.games.president:validate_action"}
+    assert out["hooks"] == {"validate_action": "pkg.rules:validate_action"}
     assert type(out["deck"][0]) is dict
     assert type(out["hooks"]) is dict
     assert GameConfig.from_dict(out) == cfg

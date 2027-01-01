@@ -12,7 +12,6 @@ from cardy.contracts.engine import GameAction, GamePhase, PendingChoice
 from cardy.contracts.errors import (
     InvalidActionError,
     InvalidCardError,
-    InvalidConfigError,
     OutOfTurnError,
     PlayerNotFoundError,
 )
@@ -345,12 +344,6 @@ def test_the_adapter_keeps_its_state_after_a_rejected_action() -> None:
         adapter.handle_action(GameAction("p1", "give", {"to": "p1"}))
     assert adapter.get_state() is before
     assert EngineAdapter(_config(shuffle_seed=5)).start_game(PLAYERS) == before
-
-
-def test_the_adapter_rejects_hooks_together_with_rules() -> None:
-    hooks = {"check_end": "tests.doubles.fake_hooks:check_end"}
-    with pytest.raises(InvalidConfigError):
-        EngineAdapter(_config(hooks=hooks))
 
 
 def test_a_removal_does_not_fail_because_of_faulty_rules() -> None:

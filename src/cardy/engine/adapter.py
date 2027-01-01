@@ -44,7 +44,6 @@ from cardy.contracts.errors import (
 # Import the modules, not the functions, so the functions are looked up at
 # call time (tests replace them, and the stubs get replaced by real code).
 from cardy.engine import rules, setup
-from cardy.engine.hooks import load_hooks
 from cardy.engine.model import GameState
 from cardy.interpreter.runtime import RuleInterpreter
 
@@ -67,12 +66,12 @@ class EngineAdapter:
                 f"config must be a GameConfig, got {type(config).__name__}."
             )
         self._config = config
-        self._hooks = load_hooks(config)
-        self._has_hooks = bool(config.hooks)
-        if self._has_hooks and config.rules is not None:
-            raise InvalidConfigError("A config can't have both 'hooks' and 'rules'.")
-        # Built once; None on the old hook path.
-        self._interpreter = None if self._has_hooks else RuleInterpreter(config)
+        if config.hooks:
+            names = ", ".join(sorted(config.hooks))
+            raise InvalidConfigError(
+                f"'hooks' is no longer supported (found: {names}). Use 'rules'."
+            )
+        self._interpreter = RuleInterpreter(config)
         self._rng = random.Random(config.shuffle_seed)
         self._started = False
         self._state = GameState(config=config, phase=GamePhase.LOBBY)
@@ -100,8 +99,7 @@ class EngineAdapter:
 
         Accepts a ``PlayCardAction`` or a ``GameAction``. A ``PlayCardAction``
         counts as a play of one card. Everything goes to
-        ``rules.handle_action``, with the interpreter of this game, or with
-        the hooks for a config that has them.
+        ``rules.handle_action``, with the interpreter of this game.
         """
         if not self._started:
             raise InvalidActionError(
@@ -110,10 +108,7 @@ class EngineAdapter:
         game_action = _as_game_action(action)
         previous = self._state
         new_state = rules.handle_action(
-            previous,
-            game_action,
-            self._hooks if self._has_hooks else self._interpreter,
-            self._rng,
+            previous, game_action, self._interpreter, self._rng
         )
         self._state = new_state
         return _to_result(previous, new_state, reason_if_not_ended=None)
@@ -123,12 +118,9 @@ class EngineAdapter:
         if not self._started:
             raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
         previous = self._state
-        if self._has_hooks:
-            new_state = rules.remove_player_with_hooks(previous, player_id, self._hooks)
-        else:
-            new_state = rules.remove_player(
-                previous, player_id, self._interpreter, self._rng
-            )
+        new_state = rules.remove_player(
+            previous, player_id, self._interpreter, self._rng
+        )
         self._state = new_state
         return _to_result(
             previous, new_state, reason_if_not_ended=REASON_PLAYER_DISCONNECTED

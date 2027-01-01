@@ -16,7 +16,6 @@ from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import GamePhase
 from cardy.contracts.errors import InvalidActionError
 from cardy.engine import rules
-from cardy.engine.hooks import load_hooks
 from cardy.engine.model import Card, Deck, GameState, Hand, Player, Table
 from cardy.interpreter.runtime import RuleInterpreter
 
@@ -181,9 +180,6 @@ def start_game(
         end_reason=None,
         turn_direction=1,
     )
-    if interpreter is None and state.config.hooks:
-        # Old hook path, removed with it in #135.
-        return rules.with_hook_actions(dealt, load_hooks(state.config))
     try:
         if interpreter is None:
             interpreter = RuleInterpreter(state.config)
