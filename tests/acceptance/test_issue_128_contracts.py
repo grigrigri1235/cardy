@@ -69,6 +69,9 @@ def test_available_action_defaults_and_frozen() -> None:
     assert action.playable_card_ids == ()
     assert (action.min_cards, action.max_cards) == (0, 0)
     assert dict(action.params_schema) == {}
+    assert (action.kind, action.style) == ("simple", "secondary")
+    names = [f.name for f in dataclasses.fields(cls)]
+    assert names[-2:] == ["kind", "style"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         action.label = "x"
 
@@ -220,7 +223,7 @@ def _check_new_state_defaults(
     public = state.public_state
     assert public["draw_pile_count"] is None
     assert public["turn_direction"] == 1
-    assert dict(public["fields"]) == {}
+    assert public["fields"] == ()
     with pytest.raises(TypeError):
         public["turn_direction"] = -1
     offered = sorted(action.action_type for action in state.available_actions)
@@ -243,7 +246,9 @@ def test_real_engine_state_satisfies_protocols_with_defaults() -> None:
     state = make_engine(config).start_game(PLAYERS)
     hand = tuple(card.card_id for card in state.players[0].hand.cards)
     assert len(hand) == config.initial_hand_size
-    play = engine_type("AvailableAction")("play", "Play", hand, 1, 1)
+    play = engine_type("AvailableAction")(
+        "play", "Play Card", hand, 1, 1, kind="card_selection", style="primary"
+    )
     _check_new_state_defaults(state, config.game_name, ("play",))
     assert tuple(state.available_actions) == (play,)
 
@@ -343,8 +348,8 @@ def test_cards_may_have_different_attribute_names_end_to_end() -> None:
 
 GROUPS = {
     "groups": [
-        {"for_each": {"a": ["1", "2"], "b": ["x", "y"]}, "copies": 2},
-        {"attributes": {"b": "w"}, "copies": 4},
+        {"cartesian": {"a": ["1", "2"], "b": ["x", "y"]}, "copies": 2},
+        {"cards": [{"b": "w"}], "copies": 4},
     ]
 }
 
@@ -363,11 +368,11 @@ def test_groups_example_expands_in_order() -> None:
     assert copy.deepcopy(config) == config
 
 
-def test_group_combines_fixed_attributes_and_defaults_to_one_copy() -> None:
-    deck = {"groups": [{"attributes": {"k": "n"}, "for_each": {"v": ["1", "2", "3", "4"]}}]}
+def test_group_defaults_to_one_copy() -> None:
+    deck = {"groups": [{"cartesian": {"v": ["1", "2", "3", "4"]}}]}
     config = load(base(deck=deck))
     assert [dict(c) for c in config.deck] == [
-        {"k": "n", "v": v} for v in "1234"
+        {"v": v} for v in "1234"
     ]
 
 
@@ -377,17 +382,17 @@ def test_taki_shaped_groups_deck_and_card_display_load() -> None:
         deck_size=92,
         initial_hand_size=8,
         max_players=4,
-        rules={"vars": {"active_color": None}},
+        rules={"initial_vars": {"active_color": None}},
         deck={
             "groups": [
                 {
-                    "for_each": {
+                    "cartesian": {
                         "color": ["red", "blue", "green", "yellow"],
                         "value": "1 3 4 5 6 7 8 9 stop reverse plus".split(),
                     },
                     "copies": 2,
                 },
-                {"attributes": {"value": "change_color"}, "copies": 4},
+                {"cards": [{"value": "change_color"}], "copies": 4},
             ]
         },
         card_display={
@@ -411,7 +416,7 @@ def test_groups_count_must_equal_deck_size() -> None:
         GameConfig.from_dict(base(deck_size=13, deck=GROUPS))
 
 
-ONE = {"attributes": {"v": "1"}, "copies": 4}
+ONE = {"cards": [{"v": "1"}], "copies": 4}
 
 
 @pytest.mark.parametrize(
@@ -426,18 +431,22 @@ ONE = {"attributes": {"v": "1"}, "copies": 4}
         {"cards": [ONE]},
         {"groups": [{**ONE, "colour": "red"}]},
         {"groups": [{"copies": 4}]},
-        {"groups": [{**ONE, "for_each": {"v": ["2"]}}]},
-        {"groups": [{"attributes": {"card_id": "x"}, "copies": 4}]},
-        {"groups": [{"for_each": {"card_id": ["1", "2", "3", "4"]}}]},
+        {"groups": [{**ONE, "cartesian": {"v": ["2"]}}]},
+        {"groups": [{"attributes": {"v": "1"}, "copies": 4}]},
+        {"groups": [{"for_each": {"v": ["1", "2", "3", "4"]}}]},
+        {"groups": [{"cards": [], "copies": 4}]},
+        {"groups": [{"cards": {"v": "1"}, "copies": 4}]},
+        {"groups": [{"cards": [{"card_id": "x"}], "copies": 4}]},
+        {"groups": [{"cartesian": {"card_id": ["1", "2", "3", "4"]}}]},
         *[{"groups": [{**ONE, "copies": c}]} for c in (0, -1, "4", 4.0)],
-        {"groups": [{"for_each": {"v": ["1", "2", "3", "4"]}, "copies": True}]},
-        {"groups": [{"for_each": {"v": ["1", "1"]}, "copies": 2}]},
+        {"groups": [{"cartesian": {"v": ["1", "2", "3", "4"]}, "copies": True}]},
+        {"groups": [{"cartesian": {"v": ["1", "1"]}, "copies": 2}]},
         *[
-            {"groups": [{"attributes": a, "copies": 4}]}
+            {"groups": [{"cards": [a], "copies": 4}]}
             for a in (["v"], "v", {"v": ""}, {"": "1"}, {"v": 1})
         ],
         *[
-            {"groups": [{"for_each": f, "copies": 4}]}
+            {"groups": [{"cartesian": f, "copies": 4}]}
             for f in (["v"], {"v": []}, {"v": "1"}, {"v": [""]}, {"v": [1]})
         ],
     ],
