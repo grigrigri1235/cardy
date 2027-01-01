@@ -30,76 +30,63 @@ GAMES_PKG = "cardy." + "games"
 OLD_PATTERN = "cardy\\." + "games\\|engine\\." + "hooks\\|default" + "_hooks"
 HOOKS_KEY = "hook" "s"
 
+DECK = json.loads(r"""
+{ "groups":[{ "cartesian":{ "suit":["clubs","diamonds","hearts","spades"],
+    "rank":["2","3","4","5","6","7","8","9","10","J","Q","K","A"] }, "copies":1 }] }
+""")
+
 RULES = json.loads(r"""
 {
-  "orderings": {"ranks": ["3","4","5","6","7","8","9","10","J","Q","K","A"]},
-  "vars": {"round_holder": null},
-  "turn": {"skip_tagged": "passed"},
+  "orderings":{ "ranks":["3","4","5","6","7","8","9","10","J","Q","K","A"] },
+  "initial_vars":{ "holder_id":null }, "turn_order":{ "skip_tagged":"passed" },
   "actions": {
-    "play": {
-      "label": "Play",
-      "min_cards": 1, "max_cards": 1,
-      "guards": [
-        {"check": "card.rank == '2' or in_ordering(card.rank, 'ranks')",
-         "error": "INVALID_CARD", "message": "This card has an unknown rank."},
-        {"check": "card.rank == '2' or top_card == null or order_index(card.rank, 'ranks') >= (order_index(top_card.rank, 'ranks') ?? 0)",
-         "error": "INVALID_CARD", "message": "This card ranks lower than the top card."}
-      ],
-      "effects": [
-        {"do": "move_cards"},
-        {"do": "set_var", "name": "round_holder", "value": "player_id"},
-        {"if": "card.rank == '2'", "then": [
-          {"do": "clear_pile", "pile": "table"},
-          {"do": "clear_all_player_tags", "tag": "passed"},
-          {"do": "repeat_turn"}
-        ]}
-      ]
-    },
-    "pass": {
-      "label": "Pass",
-      "counts_as_turn": false,
-      "guards": [{"check": "table_count > 0", "message": "Cannot pass on an empty table."}],
-      "effects": [
-        {"do": "add_player_tag", "player": "player_id", "tag": "passed"},
-        {"if": "count(without(players_without_tag('passed'), vars.round_holder)) == 0 or (vars.round_holder == null and count(players_without_tag('passed')) <= 1)",
-         "then": [
-          {"do": "set_turn", "player": "vars.round_holder ?? first(players_without_tag('passed')) ?? next_player_id(player_id)"},
-          {"do": "clear_pile", "pile": "table"},
-          {"do": "clear_all_player_tags", "tag": "passed"},
-          {"do": "set_var", "name": "round_holder", "value": null}
-        ]}
-      ]
-    }
+    "play":{ "kind":"card_selection", "style":"primary", "min_cards":1, "max_cards":1, "past_tense":"played",
+      "validate":[{"when":"card.rank == '2' or in_ordering('ranks', card.rank)", "error_type":"invalid_card", "error_message":"Unknown rank."},
+        {"when":"top_card == null or card.rank == '2' or order_index('ranks', card.rank) >= order_index('ranks', top_card.rank)", "error_type":"invalid_card", "error_message":"Must beat/match top card or play 2."}],
+      "effects":[{"do":"move_cards","to":"table"},{"do":"set_var","name":"holder_id","value":"player.id"},
+        {"if":"card.rank == '2'","then":[{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"},{"do":"repeat_turn"}]}] },
+    "pass":{ "kind":"simple", "label":"Pass", "style":"secondary", "counts_as_turn":false, "past_tense":"passed",
+      "validate":[{"when":"top_card != null","error_type":"invalid_action","error_message":"Cannot pass on empty table."}],
+      "effects":[{"do":"add_player_tag","player":"player.id","tag":"passed"},
+        {"if":"player_exists(vars.holder_id) and count(without(players_without_tag('passed'), vars.holder_id)) == 0",
+         "then":[{"do":"set_turn","player":"vars.holder_id"},{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"}],
+         "else":[{"if":"not player_exists(vars.holder_id) and count(players_without_tag('passed')) <= 1",
+           "then":[{"do":"set_turn","player":"first(players_without_tag('passed')) ?? next_player_id(player.id)"},{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"}]}]}] }
   },
-  "triggers": {"on_player_removed": [
+  "triggers":{ "on_player_removed":[
     {"if": "player_count >= 2", "then": [
-      {"if": "vars.round_holder == removed_player_id", "then": [
-        {"do": "set_var", "name": "round_holder", "value": null}]},
-      {"if": "count(without(players_without_tag('passed'), vars.round_holder)) == 0 or (vars.round_holder == null and count(players_without_tag('passed')) <= 1)",
+      {"if": "vars.holder_id == removed_player_id", "then": [
+        {"do": "set_var", "name": "holder_id", "value": "null"}]},
+      {"if": "count(without(players_without_tag('passed'), vars.holder_id)) == 0 or (vars.holder_id == null and count(players_without_tag('passed')) <= 1)",
        "then": [
-        {"do": "set_turn", "player": "vars.round_holder ?? first(players_without_tag('passed')) ?? next_player_id(removed_player_id)"},
+        {"do": "set_turn", "player": "vars.holder_id ?? first(players_without_tag('passed')) ?? next_player_id(removed_player_id)"},
         {"do": "clear_pile", "pile": "table"},
         {"do": "clear_all_player_tags", "tag": "passed"},
-        {"do": "set_var", "name": "round_holder", "value": null}
+        {"do": "set_var", "name": "holder_id", "value": "null"}
        ],
        "else": [
         {"if": "has_tag(active_player_id, 'passed')", "then": [
           {"do": "set_turn", "player": "next_player_id(active_player_id, 'passed')"}]}
        ]}
     ]}
-  ]},
-  "public_state_view": {"round_holder": "player_name(vars.round_holder)"}
+  ] },
+  "public_state_view":[{ "key":"round_holder", "label":"Round Holder", "value":"player_name(vars.holder_id)" }]
 }
 """)
 
 CARD_DISPLAY = {
     "corner_template": "{rank}", "center_template": "{suit}",
     "short_template": "{rank}{suit}", "label_template": "{rank} of {suit}",
-    "symbol_maps": {"suit": {"clubs": "♣", "diamonds": "♦", "hearts": "♥", "spades": "♠"}},
+    "display_maps": {"suit": {"spades": "♠", "clubs": "♣", "hearts": "♥", "diamonds": "♦"}},
+    "symbol_maps": {"suit": {"spades": "S", "clubs": "C", "hearts": "H", "diamonds": "D"}},
     "accent_attr": "suit",
     "accent_colors": {"hearts": "#99221e", "diamonds": "#99221e", "clubs": "#1e1915", "spades": "#1e1915"},
     "badge_map": {"rank": {"2": "CLEAR"}},
 }
+
+
+def fields(state) -> dict:
+    return {f["key"]: f["value"] for f in state.public_state["fields"]}
 
 
 def raw_config() -> dict:
@@ -127,12 +114,14 @@ def test_top_level_values_are_unchanged_and_there_are_no_hooks() -> None:
     assert HOOKS_KEY not in raw, "configs/president.json must have no 'hooks' key"
     assert (raw["game_name"], raw["deck_size"], raw["initial_hand_size"]) == ("president", 52, 13)
     assert (raw["min_players"], raw["max_players"]) == (2, 4)
-    assert [f"{c['rank']} {c['suit']}" for c in raw["deck"]] == DATA["deck"], "deck must be unchanged, in order"
+    assert raw["deck"] == DECK
+    deck = GameConfig.from_dict(raw).deck
+    assert [f"{c['rank']} {c['suit']}" for c in deck] == DATA["deck"], "the cards must be unchanged, in order"
 
 
 @pytest.mark.parametrize("key", sorted(RULES))
 def test_rules_section_matches_requirements(key: str) -> None:
-    assert raw_config().get("rules", {}).get(key) == RULES[key], f"rules.{key} must equal requirements-a section 5"
+    assert raw_config().get("rules", {}).get(key) == RULES[key], f"rules.{key} must equal the agreed President rules"
 
 
 def test_rules_has_no_other_keys() -> None:
@@ -243,12 +232,13 @@ def check_state(state, want: dict, where: str) -> None:
     assert state.turn_number == want["turn"], f"{where}: turn_number"
     assert [c.card_id for c in state.table.cards] == [cid(n) for n in want["table"]], f"{where}: table"
     assert sorted(p.player_id for p in state.players if "passed" in p.tags) == want["passed"], f"{where}: passed tags"
-    holder = state.vars.get("round_holder")
-    assert holder == want["holder"], f"{where}: vars.round_holder"
+    holder = state.vars.get("holder_id")
+    # The recording kept the holder after a 2; an empty table now has none.
+    assert holder == (want["holder"] if want["table"] else None), f"{where}: vars.holder_id"
     present = [p for p, _ in want["seats"]]
     if holder is None or holder in present:
         name = None if holder is None else "User" + holder[1:]
-        assert state.public_state["fields"]["round_holder"] == name, f"{where}: public round_holder is a username"
+        assert fields(state)["round_holder"] == name, f"{where}: public round_holder is a username"
     assert state.public_state["draw_pile_count"] is None, f"{where}: President has no draw pile"
     assert (state.winner_id, state.end_reason) == (want["win"], want["end"]), f"{where}: result"
     assert (state.phase is GamePhase.FINISHED) == (want["end"] is not None), f"{where}: phase"
@@ -256,6 +246,8 @@ def check_state(state, want: dict, where: str) -> None:
     got = None if last is None else [last.player_id, last.action_type, [c.card_id for c in last.cards]]
     expected = want["last"] and [want["last"][0], want["last"][1], [cid(n) for n in want["last"][2]]]
     assert got == expected, f"{where}: last_action"
+    if last is not None:
+        assert last.summary == {"play": "played", "pass": "passed"}[last.action_type], f"{where}: summary"
     offered = [(a.action_type, sorted(a.playable_card_ids)) for a in state.available_actions]
     legal = [("play", sorted(cid(n) for n in want["play"]))] if want["play"] else []
     legal += [("pass", [])] if want["pass"] else []
@@ -338,7 +330,7 @@ class Table:
             s.active_player_id,
             [c.attribute("rank") for c in s.table.cards],
             sorted(p.player_id for p in s.players if "passed" in p.tags),
-            s.vars.get("round_holder"),
+            s.vars.get("holder_id"),
         )
 
 
@@ -349,7 +341,7 @@ def test_opening_a_round_takes_any_card_but_no_pass() -> None:
     game.play("p1", "9")
     assert game.view() == ("p2", ["9"], [], "p1")
     assert game.state.turn_number == 1
-    assert game.state.public_state["fields"]["round_holder"] == "User1"
+    assert fields(game.state)["round_holder"] == "User1"
 
 
 def test_equal_or_higher_rank_only() -> None:
@@ -393,7 +385,7 @@ def test_round_ends_when_all_others_pass_and_the_holder_leads() -> None:
     game.act("p2", "pass")
     game.act("p3", "pass")
     assert game.view() == ("p1", [], [], None)
-    assert game.state.public_state["fields"]["round_holder"] is None
+    assert fields(game.state)["round_holder"] is None
     game.play("p1", "3")
 
 
@@ -401,7 +393,7 @@ def test_two_clears_the_round_and_the_same_player_goes_again() -> None:
     game = Table("A 3", "2 5 6", "7 8")
     game.play("p1", "A")
     game.play("p2", "2")
-    assert game.view() == ("p2", [], [], "p2")
+    assert game.view() == ("p2", [], [], None)
     assert game.state.turn_number == 2
     with pytest.raises(InvalidActionError):
         game.act("p2", "pass")

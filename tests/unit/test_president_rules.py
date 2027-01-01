@@ -32,6 +32,10 @@ def act(state, action):
     return rules.handle_action(state, action, INTERPRETER)
 
 
+def fields(state) -> dict:
+    return {f["key"]: f["value"] for f in state.public_state["fields"]}
+
+
 def two_players(table=(), **kw):
     return make_state(
         players=[
@@ -69,7 +73,7 @@ def test_any_card_allowed_on_empty_table() -> None:
     assert new.table.top_card.card_id == "a1"
     assert new.active_player_id == "p2"
     assert new.turn_number == 1
-    assert new.vars["round_holder"] == "p1"
+    assert new.vars["holder_id"] == "p1"
 
 
 def test_higher_rank_is_allowed() -> None:
@@ -178,7 +182,7 @@ def tagged(state, passed_ids, holder):
         replace(p, tags=("passed",)) if p.player_id in passed_ids else p
         for p in state.players
     )
-    return replace(state, players=players, vars={"round_holder": holder})
+    return replace(state, players=players, vars={"holder_id": holder})
 
 
 def test_pass_on_empty_table_is_rejected() -> None:
@@ -205,7 +209,7 @@ def test_two_players_pass_resets_and_holder_leads() -> None:
     new = act(state, passing("p2"))
     assert new.table.cards == ()
     assert passed(new) == ()
-    assert new.vars["round_holder"] is None
+    assert new.vars["holder_id"] is None
     assert new.active_player_id == "p1"
     assert new.turn_number == 1
 
@@ -242,7 +246,7 @@ def test_three_players_reset_when_all_others_pass() -> None:
     state = act(state, passing("p3"))
     assert state.table.cards == ()
     assert passed(state) == ()
-    assert state.vars["round_holder"] is None
+    assert state.vars["holder_id"] is None
     assert state.active_player_id == "p1"
     # new sub-round: p2 may play again and any card is legal
     state = act(state, play("p1", "a3"))
@@ -384,7 +388,7 @@ def test_holder_disconnects_others_still_open_clears_holder_keeps_table() -> Non
         active="p2",
     )
     new = remove(state, "p1")
-    assert new.vars["round_holder"] is None
+    assert new.vars["holder_id"] is None
     assert new.table.top_card.card_id == "t"
     assert new.active_player_id == "p2"
     assert new.phase is GamePhase.PLAYING
@@ -406,7 +410,7 @@ def test_holder_disconnects_one_non_passed_player_left_leads_new_sub_round() -> 
     new = remove(state, "p1")
     assert new.table.cards == ()
     assert passed(new) == ()
-    assert new.vars["round_holder"] is None
+    assert new.vars["holder_id"] is None
     assert new.active_player_id == "p4"
 
 
@@ -438,7 +442,7 @@ def test_non_holder_disconnect_leaves_only_holder_open_resets_to_holder() -> Non
     assert new.table.cards == ()
     assert passed(new) == ()
     assert new.active_player_id == "p1"
-    assert new.vars["round_holder"] is None
+    assert new.vars["holder_id"] is None
 
 
 def test_disconnect_down_to_one_player_ends_game() -> None:
@@ -523,6 +527,8 @@ def test_card_with_no_rank_is_still_rejected_next_to_a_two() -> None:
 def test_two_clears_table_and_same_player_keeps_the_turn() -> None:
     state = act(two_state("9"), play("p1", "a2"))
     assert state.table.cards == ()
+    assert state.vars["holder_id"] is None
+    assert fields(state)["round_holder"] is None
     assert state.active_player_id == "p1"
     assert state.turn_number == 1
     assert [c.card_id for c in state.players[0].hand.cards] == ["a1"]
@@ -623,11 +629,11 @@ def test_two_as_final_card_wins_when_it_clears_the_table_too() -> None:
 
 def test_public_round_holder_is_the_username_until_a_reset() -> None:
     state = act(three_players(), play("p1", "a1"))
-    assert state.public_state["fields"]["round_holder"] == "A"
+    assert fields(state)["round_holder"] == "A"
     state = act(state, passing("p2"))
-    assert state.public_state["fields"]["round_holder"] == "A"
+    assert fields(state)["round_holder"] == "A"
     state = act(state, passing("p3"))
-    assert state.public_state["fields"]["round_holder"] is None
+    assert fields(state)["round_holder"] is None
 
 
 def test_public_draw_pile_count_is_none() -> None:

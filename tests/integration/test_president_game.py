@@ -187,6 +187,7 @@ def test_scripted_round_with_passes_resets_and_a_two() -> None:
     assert state.table.cards == ()
     assert passed(engine) == ()
     assert state.active_player_id == "c"
+    assert state.vars["holder_id"] is None
     assert state.last_action.cards[0].attribute("rank") == "2"
 
     do_play(engine, "c", "Q")
@@ -240,7 +241,7 @@ def test_last_play_holder_disconnect_keeps_the_turn_and_clears_the_holder() -> N
     assert not result.game_over
     assert state.active_player_id == "c"
     assert state.table.top_card.card_id == "b-2"
-    assert state.vars["round_holder"] is None
+    assert state.vars["holder_id"] is None
 
 
 def test_disconnect_leaving_everyone_passed_resets_for_the_holder() -> None:
