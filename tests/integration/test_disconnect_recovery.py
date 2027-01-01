@@ -38,7 +38,7 @@ from cardy.networking import (
 )
 from cardy.protocol.framing import FrameReader, send_message
 from cardy.protocol.messages import MessageType, WireMessage, make_message
-from tests.doubles.fake_engine import FakeGameEngine
+from tests.doubles.fake_engine import FakeGameEngine, wire_card
 
 
 def _wait_until(
@@ -355,8 +355,8 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
             st_bob = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             st_carol = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             expected_players = [
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "tags": []},
+                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "tags": []},
             ]
             assert st_bob["phase"] == "PLAYING"
             assert st_bob["active_player_id"] == "player-2"
@@ -364,7 +364,7 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
             assert st_bob["you"] == {
                 "player_id": "player-2",
                 "username": "Bob",
-                "hand": [{"card_id": "b1"}, {"card_id": "b2"}],
+                "hand": [wire_card("b1"), wire_card("b2")],
             }
             assert st_carol["phase"] == "PLAYING"
             assert st_carol["active_player_id"] == "player-2"
@@ -372,7 +372,7 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
             assert st_carol["you"] == {
                 "player_id": "player-3",
                 "username": "Carol",
-                "hand": [{"card_id": "c1"}, {"card_id": "c2"}],
+                "hand": [wire_card("c1"), wire_card("c2")],
             }
             # Hand secrecy preserved
             assert "c1" not in json.dumps(st_bob)
@@ -388,14 +388,14 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
             after_b1_carol = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_b1_bob["active_player_id"] == "player-3"
             assert after_b1_carol["active_player_id"] == "player-3"
-            assert after_b1_bob["table"]["top_card"] == {"card_id": "b1"}
+            assert after_b1_bob["table"]["top_card"] == wire_card("b1")
 
             c3.send_play_card("c1")
             after_c1_bob = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             after_c1_carol = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_c1_bob["active_player_id"] == "player-2"
             assert after_c1_carol["active_player_id"] == "player-2"
-            assert after_c1_carol["table"]["top_card"] == {"card_id": "c1"}
+            assert after_c1_carol["table"]["top_card"] == wire_card("c1")
 
             # 3. Second disconnect drops below 2 players -> forfeit GAME_OVER + CLOSE shutdown
             assert c2._sock is not None

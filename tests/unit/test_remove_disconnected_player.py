@@ -37,6 +37,7 @@ from tests.doubles.fake_engine import (
     FakeHand,
     FakePlayer,
     FakeTable,
+    wire_card,
 )
 
 
@@ -352,8 +353,8 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             u3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
 
             expected_players = [
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "tags": []},
+                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "tags": []},
             ]
             assert u2["phase"] == "PLAYING"
             assert u2["active_player_id"] == "player-2"
@@ -361,7 +362,7 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             assert u2["you"] == {
                 "player_id": "player-2",
                 "username": "Bob",
-                "hand": [{"card_id": "b1"}, {"card_id": "b2"}],
+                "hand": [wire_card("b1"), wire_card("b2")], "available_actions": [],
             }
 
             assert u3["phase"] == "PLAYING"
@@ -370,7 +371,7 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             assert u3["you"] == {
                 "player_id": "player-3",
                 "username": "Carol",
-                "hand": [{"card_id": "c1"}, {"card_id": "c2"}],
+                "hand": [wire_card("c1"), wire_card("c2")], "available_actions": [],
             }
 
             # Verify hand secrecy
@@ -387,8 +388,8 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             after_b1_c3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_b1_c2["active_player_id"] == "player-3"
             assert after_b1_c3["active_player_id"] == "player-3"
-            assert after_b1_c2["table"]["top_card"] == {"card_id": "b1"}
-            assert after_b1_c3["you"]["hand"] == [{"card_id": "c1"}, {"card_id": "c2"}]
+            assert after_b1_c2["table"]["top_card"] == wire_card("b1")
+            assert after_b1_c3["you"]["hand"] == [wire_card("c1"), wire_card("c2")]
 
             # Carol plays next card -> turn returns to Bob
             c3.send_play_card("c1")
@@ -396,7 +397,7 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             after_c1_c3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_c1_c2["active_player_id"] == "player-2"
             assert after_c1_c3["active_player_id"] == "player-2"
-            assert after_c1_c3["table"]["top_card"] == {"card_id": "c1"}
+            assert after_c1_c3["table"]["top_card"] == wire_card("c1")
 
 
 def test_midgame_non_active_player_disconnect_preserves_active_turn_and_continues() -> None:
@@ -440,8 +441,8 @@ def test_midgame_non_active_player_disconnect_preserves_active_turn_and_continue
             for u in (u1, u3):
                 assert u["active_player_id"] == "player-1"
                 assert u["players"] == [
-                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True, "has_passed": False},
-                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
+                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True, "tags": []},
+                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "tags": []},
                 ]
 
             # Alice plays her cards and wins the game cleanly with Carol remaining
@@ -728,8 +729,8 @@ def test_remove_player_helper_across_lobby_playing_and_finished() -> None:
             res1 = coordinator.remove_player("player-3")
             assert res1 is not None and res1.game_over is False
             assert _recv_until_type(c1, MessageType.STATE_UPDATE).payload["players"] == [
-                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": True, "has_passed": False},
-                {"player_id": "player-2", "username": "Bob", "card_count": 1, "is_active": False, "has_passed": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": True, "tags": []},
+                {"player_id": "player-2", "username": "Bob", "card_count": 1, "is_active": False, "tags": []},
             ]
             assert _recv_until_type(c2, MessageType.STATE_UPDATE).payload["active_player_id"] == "player-1"
 
