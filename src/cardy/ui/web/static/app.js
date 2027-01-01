@@ -1,9 +1,14 @@
-// Page logic: host or join, lobby, a plain table for any game, and game over.
+// Page logic: host or join, lobby, the table for any game, and game over.
 // All text from the server is set with textContent, never parsed as HTML.
+
+import {
+  renderActions, renderChoice, renderPublicState, renderTags, updateActions,
+} from "./renderers/actions.js";
+import { renderCard } from "./renderers/cards.js";
+import { renderZone } from "./renderers/zones.js";
 
 const $ = (id) => document.getElementById(id);
 const token = new URLSearchParams(location.search).get("token") ?? "";
-const HEX_COLOUR = /^#[0-9A-Fa-f]{6}$/;
 const RETRY_MS = 1000;
 
 const handlers = new Map();
@@ -14,7 +19,7 @@ let socket = null;
 let session = { connected: false, player_id: null };
 let table = null; // last state, in the canonical shape
 let gameOver = false;
-let topCardIds = {}; // zone name -> top card id, to animate only new cards
+let playWith = null; // sends an offered action with given cards
 let toastTimer = 0;
 
 export function registerMessageHandler(type, fn) {
@@ -34,38 +39,6 @@ export function isCanonicalState(raw) {
   return isObject(raw) && isObject(raw.zones) && isObject(raw.public_state);
 }
 
-// @v02-compat-start
-function fromOldState(raw) {
-  const card = ({ card_id, ...attributes }) => {
-    const text = Object.values(attributes).join(" ") || card_id;
-    const display = { corner_label: String(Object.values(attributes)[0] ?? card_id),
-      center_symbol: "", short_label: text, label: text, accent_hex: "#1e1915", badge_pills: [] };
-    return { card_id, attributes, display };
-  };
-  const hand = (raw.you?.hand ?? []).map(card);
-  const pile = (raw.table?.cards ?? []).map(card);
-  const top = raw.table?.top_card ? card(raw.table.top_card) : null;
-  const myTurn = raw.phase === "PLAYING" && raw.you?.player_id === raw.active_player_id;
-  const actions = !myTurn ? [] : [
-    { action_type: "play", label: "Play", playable_card_ids: hand.map((c) => c.card_id),
-      min_cards: 1, max_cards: hand.length, params_schema: {} },
-    { action_type: "pass", label: "Pass", playable_card_ids: [],
-      min_cards: 0, max_cards: 0, params_schema: {} },
-  ];
-  const last = raw.last_action;
-  return {
-    ...raw,
-    you: { ...raw.you, hand, available_actions: actions },
-    players: (raw.players ?? []).map((p) => ({ ...p, tags: p.tags ?? [] })),
-    table: { cards: pile, top_card: top, count: pile.length },
-    zones: { table_pile: { layout: "stack", count: pile.length, cards: pile, top_card: top } },
-    public_state: { draw_pile_count: null, turn_direction: 1, fields: {} },
-    pending_choice: null,
-    last_action: last ? { ...last, cards: (last.cards ?? []).map(card), summary: "" } : null,
-  };
-}
-// @v02-compat-end
-
 // ---- Small helpers ----
 
 function el(tag, className, text) {
@@ -75,19 +48,7 @@ function el(tag, className, text) {
   return node;
 }
 
-function button(text, onClick, className) {
-  const node = el("button", className, text);
-  node.type = "button";
-  if (onClick) node.addEventListener("click", onClick);
-  return node;
-}
-
 const words = (name) => String(name).replaceAll("_", " ");
-const capitalised = (name) => words(name).replace(/^./, (c) => c.toUpperCase());
-
-function setAccent(node, colour) {
-  if (HEX_COLOUR.test(colour ?? "")) node.style.setProperty("--card-accent", colour);
-}
 
 function showError(message, { stay = false } = {}) {
   const toast = $("error-toast");
@@ -111,9 +72,33 @@ function setLed(connected) {
   $("connection-led").dataset.state = connected ? "connected" : "disconnected";
 }
 
+// While a dialog is open, the page behind it takes no clicks or keys. The top
+// bar and the drawer stay usable.
+function holdPage() {
+  const dialog = ["overlay-game-over", "modal-choice"].map($).find((node) => !node.hidden);
+  document.querySelector("main").inert = Boolean(dialog);
+  if (dialog && !dialog.contains(document.activeElement)
+      && !$("drawer-wire").contains(document.activeElement)) {
+    dialog.querySelector("button")?.focus();
+  }
+}
+
+const context = () => ({
+  selectedIds,
+  send: sendAction,
+  playerId: table?.you.player_id,
+  disabled: gameOver,
+  invalid: showError,
+});
+
+function drawChoice() {
+  renderChoice(table, context());
+  holdPage();
+}
+
 function closeChoice() {
-  $("modal-choice").hidden = true;
-  $("choice-banner").hidden = true;
+  renderChoice(null, context());
+  holdPage();
 }
 
 function playerName(id) {
@@ -183,13 +168,18 @@ const builtIn = {
     setLed(info.connected);
     $("lobby-address").textContent = info.host ? `${info.host}:${info.port}` : "";
     selectedIds.clear();
-    topCardIds = {};
     closeChoice();
     if (info.connected) {
+      // A new session may be another player: forget what the last one received.
+      for (const type of Object.keys(lastMessages)) {
+        if (type !== "SESSION_INFO") delete lastMessages[type];
+      }
+      drawWire();
       gameOver = false;
       table = null;
       $("overlay-game-over").hidden = true;
       hideError();
+      holdPage();
     } else {
       if ($("overlay-game-over").hidden) gameOver = false;
       showScreen("screen-start");
@@ -212,11 +202,17 @@ const builtIn = {
   },
 
   STATE_UPDATE(raw) {
-    table = isCanonicalState(raw) ? raw : fromOldState(raw);
+    if (!isCanonicalState(raw)) {
+      showError("The server sent a table that this page cannot read.");
+      return;
+    }
+    table = raw;
     const held = new Set(table.you.hand.map((card) => card.card_id));
     for (const id of selectedIds) if (!held.has(id)) selectedIds.delete(id);
     showScreen("screen-table");
+    const focus = focusedControl();
     drawTable();
+    restoreFocus(focus);
   },
 
   ERROR(error) {
@@ -231,6 +227,7 @@ const builtIn = {
     $("game-over-winner").textContent = result.winner_username ?? "No winner";
     $("game-over-reason").textContent = words(result.reason ?? "");
     $("overlay-game-over").hidden = false;
+    holdPage();
   },
 
   LOCAL_DISCONNECT(info) {
@@ -261,176 +258,10 @@ function drawWire() {
   if (!$("drawer-wire").hidden) $("wire-json").textContent = JSON.stringify(lastMessages, null, 2);
 }
 
-// ---- Drawing the table. Plain on purpose; easy to replace piece by piece. ----
-
-function graphemes(text) {
-  return Intl.Segmenter ? [...new Intl.Segmenter().segment(text)].length : [...text].length;
-}
-
-function renderCard(card, { playable = true, selected = false, onSelect, onQuickPlay } = {}) {
-  const display = card.display ?? {};
-  const corner = display.corner_label ?? card.card_id;
-  const symbol = display.center_symbol ?? "";
-  const pills = display.badge_pills ?? [];
-  const node = button("", null, "card");
-  node.dataset.cardId = card.card_id;
-  node.title = display.label ?? card.card_id;
-  node.setAttribute("aria-label", node.title);
-  node.classList.toggle("unplayable", !playable);
-  node.classList.toggle("selected", selected);
-  node.classList.toggle("has-badge", pills.length > 0);
-  setAccent(node, display.accent_hex);
-  node.append(el("span", "card-corner", corner));
-  node.append(el("span", "card-center", symbol || corner));
-  for (const pill of pills) node.append(el("span", "card-badge", pill));
-  if (symbol && symbol !== corner && graphemes(symbol) <= 2) {
-    node.append(el("span", "card-corner-symbol", symbol));
-  }
-  if (!onSelect) node.disabled = true;
-  else {
-    node.setAttribute("aria-pressed", String(selected));
-    node.addEventListener("click", () => onSelect(card, node));
-    if (onQuickPlay) node.addEventListener("dblclick", () => onQuickPlay(card));
-  }
-  return node;
-}
-
-function renderZone(name, zone) {
-  const layout = ["stack", "facedown", "fan", "grid"].includes(zone.layout) ? zone.layout : "grid";
-  const node = el("div", `zone zone-${layout}`);
-  node.dataset.zone = name;
-  node.dataset.layout = zone.layout;
-  let cards = zone.cards ?? [];
-  if (layout === "stack") {
-    const top = zone.top_card ?? cards.at(-1);
-    cards = top ? [top] : [];
-    if (top && topCardIds[name] !== top.card_id) node.classList.add("slap-down");
-    topCardIds[name] = top?.card_id;
-  }
-  if (layout !== "facedown") node.append(...cards.map((card) => renderCard(card)));
-  node.append(el("div", "zone-count", `${capitalised(name)}: ${zone.count ?? cards.length}`));
-  return node;
-}
-
-function renderTags(container, tags) {
-  for (const tag of tags ?? []) {
-    const node = el("span", "", words(tag));
-    node.dataset.tag = tag;
-    container.append(node);
-  }
-}
-
-function renderPublicState(container, publicState) {
-  const items = [];
-  if (publicState.draw_pile_count != null) {
-    items.push(el("span", "", `Draw pile: ${publicState.draw_pile_count}`));
-  }
-  const direction = el("span", "",
-    `Direction: ${publicState.turn_direction === -1 ? "\u2190" : "\u2192"}`);
-  direction.dataset.direction = String(publicState.turn_direction);
-  items.push(direction);
-  for (const [name, value] of Object.entries(publicState.fields ?? {})) {
-    if (value === null) continue;
-    const item = el("span", "", `${capitalised(name)}: ${value}`);
-    item.dataset.field = name;
-    items.push(item);
-  }
-  container.replaceChildren(...items);
-}
-
-function paramInput(name, schema) {
-  let input;
-  if (schema.type === "option") {
-    input = el("select");
-    const blank = schema.required === false ? [{ value: "", label: "" }] : [];
-    for (const option of [...blank, ...(schema.options ?? [])]) {
-      const node = el("option", "", option.label);
-      node.value = option.value;
-      input.append(node);
-    }
-  } else {
-    input = el("input");
-    input.type = { integer: "number", boolean: "checkbox" }[schema.type] ?? "text";
-    if (schema.min !== undefined) input.min = schema.min;
-    if (schema.max !== undefined) input.max = schema.max;
-  }
-  if (schema.type === "boolean") input.checked = schema.default === true;
-  else if (schema.default !== undefined) input.value = schema.default;
-  input.dataset.param = name;
-  return input;
-}
-
-function fits(action) {
-  if (action.max_cards === 0) return true;
-  const count = selectedIds.size;
-  return count >= action.min_cards && count <= action.max_cards
-    && [...selectedIds].every((id) => action.playable_card_ids.includes(id));
-}
-
-// `ids` are the cards to send, `inputs` the parameter fields of this action.
-function perform(action, ids, inputs) {
-  const payload = {};
-  if (action.max_cards > 0 && ids.length) payload.card_ids = ids;
-  for (const [name, schema] of Object.entries(action.params_schema ?? {})) {
-    const input = inputs.get(name);
-    if (schema.type === "boolean") {
-      payload[name] = input.checked;
-      continue;
-    }
-    const wrong = !input.checkValidity()
-      || (schema.type === "integer" && input.value !== "" && !Number.isInteger(Number(input.value)));
-    if (wrong || (input.value === "" && schema.required !== false)) {
-      showError(`Enter a valid value for ${schema.label ?? name}.`);
-      return;
-    }
-    if (input.value !== "") {
-      payload[name] = schema.type === "integer" ? Number(input.value) : input.value;
-    }
-  }
-  sendAction(action.action_type, payload);
-}
-
-// Returns the inputs per action type, so a double-click can use them too.
-function renderActions(container, actions, ctx) {
-  const allInputs = new Map();
-  container.replaceChildren(...actions.map((action) => {
-    const inputs = new Map();
-    const control = button(action.label,
-      () => perform(action, [...ctx.selectedIds], inputs));
-    control.dataset.actionType = action.action_type;
-    control.disabled = gameOver || !fits(action);
-    allInputs.set(action.action_type, inputs);
-    const params = Object.entries(action.params_schema ?? {});
-    if (!params.length) return control;
-    const group = el("div");
-    for (const [name, schema] of params) {
-      const label = el("label", "", `${schema.label ?? name} `);
-      const input = paramInput(name, schema);
-      input.disabled = gameOver;
-      inputs.set(name, input);
-      label.append(input);
-      group.append(label);
-    }
-    group.append(control);
-    return group;
-  }));
-  return allInputs;
-}
-
-let actionInputs = new Map();
+// ---- Drawing the table ----
 
 function drawActions() {
-  actionInputs = renderActions($("actions-bar"), table.you.available_actions,
-    { selectedIds, send: sendAction, playerId: table.you.player_id });
-}
-
-// Updates the buttons in place, so typed parameters survive a card click.
-function refreshButtons() {
-  for (const control of $("actions-bar").querySelectorAll("button[data-action-type]")) {
-    const action = table.you.available_actions
-      .find((a) => a.action_type === control.dataset.actionType);
-    control.disabled = gameOver || !fits(action);
-  }
+  playWith = renderActions($("actions-bar"), table.you.available_actions, context());
 }
 
 // The card element is not redrawn here, or a double-click would be lost.
@@ -440,36 +271,38 @@ function toggleCard(card, node) {
   if (selected) selectedIds.add(card.card_id);
   node.classList.toggle("selected", selected);
   node.setAttribute("aria-pressed", String(selected));
-  refreshButtons();
+  updateActions($("actions-bar"), table.you.available_actions, context());
 }
 
 function quickPlay(card) {
   const action = table.you.available_actions
     .find((a) => a.max_cards === 1 && a.playable_card_ids.includes(card.card_id));
-  if (action && !gameOver) {
-    perform(action, [card.card_id], actionInputs.get(action.action_type));
-  }
+  if (action) playWith(action.action_type, [card.card_id]);
 }
 
-function drawChoice() {
-  const choice = table.pending_choice;
-  closeChoice();
-  if (!choice || gameOver) return;
-  if (choice.player_id !== table.you.player_id) {
-    $("choice-banner").textContent =
-      `Waiting for ${playerName(choice.player_id)}: ${choice.prompt}`;
-    $("choice-banner").hidden = false;
-    return;
+// Redrawing removes the focused element. These put the keyboard back where it was.
+function focusedControl() {
+  const node = document.activeElement;
+  if ($("hand").contains(node)) {
+    return { cardId: node.dataset.cardId, index: [...$("hand").children].indexOf(node) };
   }
-  $("choice-prompt").textContent = choice.prompt;
-  $("choice-options").replaceChildren(...choice.options.map((option) => {
-    const control = button(option.label,
-      () => sendAction("choose", { choice_id: choice.choice_id, value: option.value }));
-    control.dataset.choiceValue = option.value;
-    setAccent(control, option.accent_hex);
-    return control;
-  }));
-  $("modal-choice").hidden = false;
+  if ($("actions-bar").contains(node)) {
+    return { action: node.closest("form")?.dataset.action, param: node.dataset.param, index: 0 };
+  }
+  if ($("modal-choice").contains(node)) return { index: 0 };
+  return null;
+}
+
+function restoreFocus(focus) {
+  if (!focus || $("screen-table").contains(document.activeElement)) return;
+  const cards = [...$("hand").children];
+  let target = cards.find((card) => card.dataset.cardId === focus.cardId);
+  if (focus.action !== undefined) {
+    const form = [...$("actions-bar").children].find((f) => f.dataset.action === focus.action);
+    target = [...(form?.elements ?? [])].find((c) => c.dataset.param === focus.param);
+  }
+  if (!target || target.disabled) target = cards[Math.min(focus.index, cards.length - 1)];
+  target?.focus();
 }
 
 function lastActionText(last) {
@@ -571,6 +404,7 @@ $("error-toast").addEventListener("click", hideError);
 
 $("game-over-close").addEventListener("click", async () => {
   $("overlay-game-over").hidden = true;
+  holdPage();
   try {
     await api("/api/disconnect");
   } catch (error) {
@@ -579,11 +413,18 @@ $("game-over-close").addEventListener("click", async () => {
   }
 });
 
-$("wire-toggle").addEventListener("click", () => {
-  const drawer = $("drawer-wire");
-  drawer.hidden = !drawer.hidden;
-  $("wire-toggle").setAttribute("aria-expanded", String(!drawer.hidden));
+function showWire(open) {
+  $("drawer-wire").hidden = !open;
+  $("wire-toggle").setAttribute("aria-expanded", String(open));
   drawWire();
+}
+
+$("wire-toggle").addEventListener("click", () => showWire($("drawer-wire").hidden));
+
+window.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || $("drawer-wire").hidden) return;
+  showWire(false);
+  $("wire-toggle").focus();
 });
 
 window.addEventListener("pagehide", () => {

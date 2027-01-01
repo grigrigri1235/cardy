@@ -240,6 +240,7 @@ main {
   border-radius: 2px;
   font: bold 0.75rem var(--mono);
   text-transform: uppercase;
+  transform: rotate(-3deg);
 }
 
 #last-action {
@@ -260,7 +261,7 @@ main {
 #actions-bar { align-items: flex-end; }
 
 /* One action: its button and any inputs, wrapped together. */
-#actions-bar > :not(button) {
+#actions-bar > form {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
@@ -270,6 +271,7 @@ main {
 
 #actions-bar label { font-size: 0.9rem; }
 #actions-bar [data-param]:not([type="checkbox"]) { width: 10rem; }
+#actions-bar > form { max-width: 100%; margin: 0; }
 
 /* Zones */
 
