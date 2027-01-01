@@ -16,6 +16,7 @@ from cardy.networking.lobby import LobbyManager
 from cardy.networking.router import GameSessionRouter
 from cardy.networking.server import CardyServer, ServerConfig
 from cardy.networking.shutdown import ShutdownMode
+from cardy.protocol.messages import WireMessage
 
 EngineFactory = Callable[[GameConfig], GameEngineProtocol]
 InputFn = Callable[[str], str]
@@ -111,6 +112,8 @@ def _start_host_session(
     socket_timeout: float = 0.25,
     connect_timeout: float = 5.0,
     on_server_started: Callable[[str, int, str, int], None] | None = None,
+    on_message: Callable[[WireMessage], None] | None = None,
+    on_disconnect: Callable[[Exception | None], None] | None = None,
 ) -> StartScreenResult:
     if engine_factory is None:
         raise StartScreenError(
@@ -155,7 +158,7 @@ def _start_host_session(
     )
 
     server.start()
-    client = CardyClient()
+    client = CardyClient(on_message=on_message, on_disconnect=on_disconnect)
     try:
         bound_port = server.port
         connect_host = _resolve_connect_host(clean_bind_host)
@@ -199,6 +202,8 @@ def host_game(
     shutdown_mode: ShutdownMode | str = ShutdownMode.CLOSE,
     socket_timeout: float = 0.25,
     connect_timeout: float = 5.0,
+    on_message: Callable[[WireMessage], None] | None = None,
+    on_disconnect: Callable[[Exception | None], None] | None = None,
 ) -> StartScreenResult:
     """Load a JSON config, launch a local server/router, and connect as host."""
     if engine_factory is None:
@@ -220,6 +225,8 @@ def host_game(
         shutdown_mode=shutdown_mode,
         socket_timeout=socket_timeout,
         connect_timeout=connect_timeout,
+        on_message=on_message,
+        on_disconnect=on_disconnect,
     )
 
 
@@ -229,6 +236,8 @@ def join_game(
     username: str,
     *,
     connect_timeout: float = 5.0,
+    on_message: Callable[[WireMessage], None] | None = None,
+    on_disconnect: Callable[[Exception | None], None] | None = None,
 ) -> StartScreenResult:
     """Connect to an existing cardy server as a player and return the session result."""
     if not isinstance(host, str) or not host.strip():
@@ -242,7 +251,7 @@ def join_game(
         raise ValueError("Username must be a non-empty string.")
     clean_username = username.strip()
 
-    client = CardyClient()
+    client = CardyClient(on_message=on_message, on_disconnect=on_disconnect)
     try:
         client.connect(
             host=clean_host,
