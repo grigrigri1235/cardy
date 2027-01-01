@@ -372,10 +372,12 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
                 "username": "Bob",
                 "hand": [wire_card("b1"), wire_card("b2")],
                 "available_actions": [
-                    {"action_type": "play", "label": "Play", "playable_card_ids": ["b1", "b2"],
-                     "min_cards": 1, "max_cards": 2, "params_schema": {}},
-                    {"action_type": "pass", "label": "Pass", "playable_card_ids": [],
-                     "min_cards": 0, "max_cards": 0, "params_schema": {}},
+                    {"action_type": "play", "kind": "card_selection", "style": "primary",
+                     "choice_id": None, "options": [], "label": "Play Card", "playable_card_ids": ["b1", "b2"],
+                     "min_cards": 1, "max_cards": 2, "params_schema": None},
+                    {"action_type": "pass", "kind": "simple", "style": "secondary",
+                     "choice_id": None, "options": [], "label": "Pass", "playable_card_ids": [],
+                     "min_cards": None, "max_cards": None, "params_schema": None},
                 ],
             }
             assert st_carol["phase"] == "PLAYING"

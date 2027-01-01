@@ -135,13 +135,13 @@ def _rich_state() -> Any:
     own = hand_card(2, 1)
     return make_state(
         active_player_id="player-1",
-        public_state=public(5, -1, {"colour": "red"}),
+        public_state=public(5, -1, [{"key": "colour", "label": "Colour", "value": "red"}]),
         table=Table(()),
         last_action=LastAction("player-1", "Alice", "draw", summary="Alice drew"),
         pending_choice=PendingChoice(
             "pick", "player-2", "Pick", (ChoiceOption(own.card_id, own.attributes["face"]),)
         ),
-        available_actions=(AvailableAction("choose", "Choose", (own.card_id,), 0, 1),),
+        available_actions=(AvailableAction("choose", "Choose", (own.card_id,), 0, 1, kind="card_selection"),),
     )
 
 
@@ -153,7 +153,10 @@ def test_open_choice_never_shows_options_or_hands_to_others() -> None:
     with session(engine) as players:
         states = start(players)
         assert states[1]["pending_choice"]["options"], "the chooser needs the options"
-        assert states[0].get("zones", {}).get("draw_pile") == {"layout": "facedown", "count": 5}
+        assert [z for z in states[0]["zones"] if z["zone_id"] == "draw_pile"] == [{
+            "zone_id": "draw_pile", "label": "Draw Pile", "layout": "facedown",
+            "count": 5, "top_card": None, "cards": [],
+        }]
         players[0].action("choose", {"choice_id": "pick", "value": "x"})
         assert players[0].expect("ERROR")["code"] == "OUT_OF_TURN"
         players[1].action("choose", {"choice_id": "pick", "value": "nope"})

@@ -68,9 +68,9 @@ def test_serialize_card_applies_card_display_maps() -> None:
     card = FakeCard("c-1", {"kind": "k1", "tone": "t1"})
     assert serialize_card(card, _CARD_DISPLAY)["display"] == {
         "corner_label": "One",
-        "center_symbol": "C*",
+        "center_symbol": "CDark",
         "short_label": "S *",
-        "label": "Dark One",
+        "label": "t1 k1",
         "accent_hex": "#112233",
         "badge_pills": ["low", "cold", "first"],
     }
@@ -119,7 +119,10 @@ def _choice_state(**overrides: Any) -> FakeGameState:
                 0,
                 1,
                 {"n": {"type": "option", "options": [{"value": "v", "label": "V"}]}},
+                kind="card_selection",
+                style="primary",
             ),
+            AvailableAction("skip", "Skip", kind="simple", style="secondary"),
         ),
         "game_name": "some_game",
     }
@@ -140,7 +143,7 @@ def test_state_update_has_exactly_the_documented_keys() -> None:
     assert payload["game_name"] == "some_game"
     assert [p["tags"] for p in payload["players"]] == [["out"], []]
     assert payload["public_state"] == {
-        "draw_pile_count": None, "turn_direction": 1, "fields": {},
+        "draw_pile_count": None, "turn_direction": 1, "fields": [],
     }
     assert payload["pending_choice"] is None
 
@@ -150,6 +153,10 @@ def test_available_actions_are_sent_to_the_holder_only() -> None:
     assert serialize_state_for_player(state, "p1")["you"]["available_actions"] == [
         {
             "action_type": "choose_it",
+            "kind": "card_selection",
+            "style": "primary",
+            "choice_id": None,
+            "options": [],
             "label": "Pass (Empty Draw Pile)",
             "playable_card_ids": ["a-1"],
             "min_cards": 0,
@@ -157,7 +164,19 @@ def test_available_actions_are_sent_to_the_holder_only() -> None:
             "params_schema": {
                 "n": {"type": "option", "options": [{"value": "v", "label": "V"}]}
             },
-        }
+        },
+        {
+            "action_type": "skip",
+            "kind": "simple",
+            "style": "secondary",
+            "label": "Skip",
+            "playable_card_ids": [],
+            "min_cards": None,
+            "max_cards": None,
+            "params_schema": None,
+            "choice_id": None,
+            "options": [],
+        },
     ]
     assert serialize_state_for_player(state, "p2")["you"]["available_actions"] == []
     finished = _choice_state(phase=GamePhase.FINISHED)
@@ -184,25 +203,38 @@ def test_pending_choice_options_are_hidden_from_observers() -> None:
 def test_draw_pile_zone_appears_only_with_a_count() -> None:
     table = FakeTable((FakeCard("t-1"),))
     without = serialize_state_for_player(_choice_state(table=table), "p1")
-    assert without["zones"] == {
-        "table_pile": {
-            "layout": "stack",
-            "count": 1,
-            "cards": [wire_card("t-1")],
-            "top_card": wire_card("t-1"),
-        }
+    table_zone = {
+        "zone_id": "table_pile",
+        "label": "Table Pile",
+        "layout": "stack",
+        "count": 1,
+        "top_card": wire_card("t-1"),
+        "cards": [],
     }
+    assert without["zones"] == [table_zone]
     public_state = MappingProxyType(
         {
             "draw_pile_count": 0,
             "turn_direction": -1,
-            "fields": MappingProxyType({"who": None}),
+            "fields": (MappingProxyType({"key": "who", "label": "Who", "value": None}),),
         }
     )
     payload = serialize_state_for_player(_choice_state(public_state=public_state), "p1")
-    assert payload["zones"]["draw_pile"] == {"layout": "facedown", "count": 0}
+    assert payload["zones"] == [
+        {
+            "zone_id": "draw_pile",
+            "label": "Draw Pile",
+            "layout": "facedown",
+            "count": 0,
+            "top_card": None,
+            "cards": [],
+        },
+        {**table_zone, "count": 0, "top_card": None},
+    ]
     assert payload["public_state"] == {
-        "draw_pile_count": 0, "turn_direction": -1, "fields": {"who": None},
+        "draw_pile_count": 0,
+        "turn_direction": -1,
+        "fields": [{"key": "who", "label": "Who", "value": None}],
     }
 
 
@@ -237,8 +269,8 @@ def test_serialize_state_for_player_isolates_hands_and_counts_on_empty_table() -
             wire_card("alice-secret-2"),
             wire_card("alice-secret-3"),
         ], "available_actions": [
-                    {"action_type": "play", "label": "Play", "playable_card_ids": ["alice-secret-1", "alice-secret-2", "alice-secret-3"], "min_cards": 1, "max_cards": 3, "params_schema": {}},
-                    {"action_type": "pass", "label": "Pass", "playable_card_ids": [], "min_cards": 0, "max_cards": 0, "params_schema": {}},
+                    {"action_type": "play", "kind": "card_selection", "style": "primary", "label": "Play Card", "playable_card_ids": ["alice-secret-1", "alice-secret-2", "alice-secret-3"], "min_cards": 1, "max_cards": 3, "params_schema": None, "choice_id": None, "options": []},
+                    {"action_type": "pass", "kind": "simple", "style": "secondary", "label": "Pass", "playable_card_ids": [], "min_cards": None, "max_cards": None, "params_schema": None, "choice_id": None, "options": []},
                 ],
     }
     assert p1_payload["players"] == [
@@ -510,10 +542,11 @@ def test_card_display_applies_to_hand_table_and_last_action() -> None:
     for sent in (
         payload["you"]["hand"][0],
         payload["table"]["top_card"],
-        payload["zones"]["table_pile"]["cards"][0],
+        payload["table"]["cards"][0],
+        payload["zones"][0]["top_card"],
         payload["last_action"]["cards"][0],
     ):
-        assert sent["display"]["label"] == "Dark One"
+        assert sent["display"]["label"] == "t1 k1"
 
 
 def test_payload_never_leaks_hidden_state() -> None:

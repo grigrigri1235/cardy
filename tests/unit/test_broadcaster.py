@@ -298,8 +298,10 @@ def test_start_game_and_valid_play_card_broadcast_individualized_states() -> Non
                     wire_card("alice-2"),
                     wire_card("alice-3"),
                 ], "available_actions": [
-                    {"action_type": "play", "label": "Play", "playable_card_ids": ["alice-1", "alice-2", "alice-3"], "min_cards": 1, "max_cards": 3, "params_schema": {}},
-                    {"action_type": "pass", "label": "Pass", "playable_card_ids": [], "min_cards": 0, "max_cards": 0, "params_schema": {}},
+                    {"action_type": "play", "kind": "card_selection", "style": "primary",
+                     "choice_id": None, "options": [], "label": "Play Card", "playable_card_ids": ["alice-1", "alice-2", "alice-3"], "min_cards": 1, "max_cards": 3, "params_schema": None},
+                    {"action_type": "pass", "kind": "simple", "style": "secondary",
+                     "choice_id": None, "options": [], "label": "Pass", "playable_card_ids": [], "min_cards": None, "max_cards": None, "params_schema": None},
                 ],
             }
             assert s1["players"] == [

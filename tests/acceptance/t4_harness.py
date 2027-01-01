@@ -171,9 +171,9 @@ class Table:
         return self.cards[-1] if self.cards else None
 
 
-def public(count: int | None = None, direction: int = 1, fields: Mapping | None = None) -> Any:
+def public(count: int | None = None, direction: int = 1, fields: list | None = None) -> Any:
     return frozen(
-        {"draw_pile_count": count, "turn_direction": direction, "fields": fields or {}}
+        {"draw_pile_count": count, "turn_direction": direction, "fields": fields or []}
     )
 
 

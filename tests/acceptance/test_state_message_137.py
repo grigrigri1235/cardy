@@ -1,4 +1,4 @@
-"""#137: shape and content of the canonical ``STATE_UPDATE`` (requirements-b 4.2)."""
+"""#137: shape and content of the canonical ``STATE_UPDATE`` ."""
 
 from __future__ import annotations
 
@@ -47,6 +47,8 @@ def _action(**changes: Any) -> Any:
         "min_cards": 1,
         "max_cards": 2,
         "params_schema": PARAMS,
+        "kind": "card_selection",
+        "style": "primary",
     }
     values.update(changes)
     return AvailableAction(**values)
@@ -105,11 +107,22 @@ def test_player_tags_are_listed() -> None:
     assert [p["tags"] for p in payload_for(state)["players"]] == [[], ["out", "said_last"], []]
 
 
+def _entries(values: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"key": k, "label": k.title(), "value": v} for k, v in values.items()]
+
+
+def _zone(zone_id: str, label: str, layout: str, count: int, top: Any = None) -> dict[str, Any]:
+    return {
+        "zone_id": zone_id, "label": label, "layout": layout, "count": count,
+        "top_card": top, "cards": [],
+    }
+
+
 def test_public_state_is_sent_as_plain_json() -> None:
     fields = {"colour": "red", "n": 3, "f": 1.5, "on": False, "none": None}
-    payload = payload_for(make_state(public_state=public(4, -1, fields)))
+    payload = payload_for(make_state(public_state=public(4, -1, _entries(fields))))
     assert payload["public_state"] == {
-        "draw_pile_count": 4, "turn_direction": -1, "fields": fields,
+        "draw_pile_count": 4, "turn_direction": -1, "fields": _entries(fields),
     }
     json.dumps(payload)
 
@@ -118,23 +131,15 @@ def test_public_state_is_sent_as_plain_json() -> None:
 def test_draw_pile_zone_only_when_count_is_not_null(count: int | None) -> None:
     card = Card("t1", {"a": "1"})
     payload = payload_for(make_state(table=Table((card,)), public_state=public(count)))
-    zones = payload["zones"]
-    assert set(zones["table_pile"]) == {"layout", "count", "cards", "top_card"}
-    assert zones["table_pile"]["layout"] == "stack"
-    assert zones["table_pile"]["count"] == 1
-    assert zones["table_pile"]["cards"] == payload["table"]["cards"]
-    assert zones["table_pile"]["top_card"] == payload["table"]["top_card"]
-    if count is None:
-        assert set(zones) == {"table_pile"}
-    else:
-        assert set(zones) == {"table_pile", "draw_pile"}
-        assert zones["draw_pile"] == {"layout": "facedown", "count": count}
+    top = payload["table"]["top_card"]
+    expected = [_zone("table_pile", "Table Pile", "stack", 1, top)]
+    if count is not None:
+        expected.insert(0, _zone("draw_pile", "Draw Pile", "facedown", count))
+    assert payload["zones"] == expected
 
 
 def test_empty_table_has_null_top_card() -> None:
-    assert payload_for(make_state())["zones"]["table_pile"] == {
-        "layout": "stack", "count": 0, "cards": [], "top_card": None,
-    }
+    assert payload_for(make_state())["zones"] == [_zone("table_pile", "Table Pile", "stack", 0)]
 
 
 def test_only_the_active_player_gets_available_actions() -> None:
@@ -142,8 +147,12 @@ def test_only_the_active_player_gets_available_actions() -> None:
     assert payload_for(state)["you"]["available_actions"] == [
         {
             "action_type": "play",
+            "kind": "card_selection",
+            "style": "primary",
             "label": "Play",
             "playable_card_ids": ["HIDID11Z"],
+            "choice_id": None,
+            "options": [],
             "min_cards": 1,
             "max_cards": 2,
             "params_schema": PARAMS,
@@ -151,6 +160,21 @@ def test_only_the_active_player_gets_available_actions() -> None:
     ]
     for viewer in ("player-2", "player-3"):
         assert payload_for(state, viewer)["you"]["available_actions"] == []
+
+
+@pytest.mark.parametrize("kind,low,high,sent", [
+    ("simple", 0, 0, (None, None)),
+    ("card_selection", 0, 2, (0, 2)),
+])
+def test_card_counts_are_null_only_for_simple_actions(
+    kind: str, low: int, high: int, sent: tuple[int | None, int | None]
+) -> None:
+    action = _action(
+        kind=kind, playable_card_ids=(), min_cards=low, max_cards=high, params_schema={}
+    )
+    wire = payload_for(make_state(available_actions=(action,)))["you"]["available_actions"][0]
+    assert (wire["min_cards"], wire["max_cards"]) == sent
+    assert wire["params_schema"] is None
 
 
 def test_open_choice_makes_the_chooser_the_holder() -> None:
@@ -202,13 +226,13 @@ def test_nested_frozen_values_reach_the_client_unchanged() -> None:
     state = make_state(
         available_actions=(_action(),),
         last_action=_last_action(),
-        public_state=public(2, 1, {"colour": "red"}),
+        public_state=public(2, 1, _entries({"colour": "red"})),
     )
     with session(ScriptedEngine(state)) as players:
         first = start(players)[0]
     assert first["you"]["available_actions"][0]["params_schema"] == PARAMS
     assert first["last_action"]["details"] == {"k": [1, {"deep": [True, None]}]}
-    assert first["public_state"]["fields"] == {"colour": "red"}
+    assert first["public_state"]["fields"] == _entries({"colour": "red"})
 
 
 def _display(attributes: dict, card_display: dict | None) -> dict[str, Any]:
@@ -235,10 +259,17 @@ MAPPED = {
 }
 DISPLAY_CASES = {
     "no card_display": (ATTRS, None, _expected("7", "", "7 h", "7 h")),
+    "center ignores symbol maps": (
+        ATTRS,
+        {"center_template": "{a}", "symbol_maps": {"a": {"7": "s7"}}},
+        _expected("7", "7", "7 h", "7 h"),
+    ),
     "blank card": ({}, None, _expected("id-1", "", "id-1", "id-1")),
     "empty card_display": (ATTRS, {}, _expected("7", "", "7 h", "7 h")),
-    "maps and precedence": (ATTRS, MAPPED, _expected("SevenHearts", "s7cH", "s7sH", "Seven of Hearts")),
-    "label follows short": (ATTRS, {"short_template": "<{a}>"}, _expected("7", "", "<7>", "<7>")),
+    "maps and precedence": (ATTRS, MAPPED, _expected("SevenHearts", "SevencH", "s7sH", "7 of h")),
+    "label without template is the raw values": (
+        ATTRS, {"short_template": "<{a}>"}, _expected("7", "", "<7>", "7 h")
+    ),
     "missing attribute and strip": (
         ATTRS,
         {"corner_template": " {zz} {a} ", "center_template": "{zz}"},
@@ -312,7 +343,8 @@ def test_state_card_display_applies_to_hand_table_and_last_action() -> None:
     for shown in (
         payload["you"]["hand"][0],
         payload["table"]["top_card"],
-        payload["zones"]["table_pile"]["cards"][0],
+        payload["table"]["cards"][0],
+        payload["zones"][0]["top_card"],
         payload["last_action"]["cards"][0],
     ):
         assert shown["display"]["short_label"] == "S-1"

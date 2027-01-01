@@ -230,8 +230,10 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
                 "player_id": "player-1",
                 "username": "Alice",
                 "hand": [wire_card("alice-c1"), wire_card("alice-c2")], "available_actions": [
-                    {"action_type": "play", "label": "Play", "playable_card_ids": ["alice-c1", "alice-c2"], "min_cards": 1, "max_cards": 2, "params_schema": {}},
-                    {"action_type": "pass", "label": "Pass", "playable_card_ids": [], "min_cards": 0, "max_cards": 0, "params_schema": {}},
+                    {"action_type": "play", "kind": "card_selection", "style": "primary",
+                     "choice_id": None, "options": [], "label": "Play Card", "playable_card_ids": ["alice-c1", "alice-c2"], "min_cards": 1, "max_cards": 2, "params_schema": None},
+                    {"action_type": "pass", "kind": "simple", "style": "secondary",
+                     "choice_id": None, "options": [], "label": "Pass", "playable_card_ids": [], "min_cards": None, "max_cards": None, "params_schema": None},
                 ],
             }
             assert st_b["you"] == {
