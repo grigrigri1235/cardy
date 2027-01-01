@@ -156,7 +156,7 @@ def test_attribute_access_on_card_player_and_mapping(lang):
     check(lang, "card.card_id", "c-c", names)
     check(lang, "card.rank", "4", names)
     check(lang, "card.color", None, names)
-    check(lang, "player.player_id", "p1", names)
+    check(lang, "player.id", "p1", names)
     check(lang, "player.username", "name-p1", names)
     check(lang, "player.tags", ("passed",), names)
     check(lang, "player.hand_size", 2, names)
@@ -215,7 +215,7 @@ def test_card_and_mapping_members_are_not_reachable(lang, member):
 
 
 @pytest.mark.parametrize(
-    "member", ["hand", "to_dict", "count", "index", "_secret", "nope"]
+    "member", ["hand", "to_dict", "count", "index", "_secret", "nope", "player_id"]
 )
 def test_player_members_outside_the_whitelist_are_errors(lang, member):
     with pytest.raises(lang.EvalError):
@@ -300,13 +300,13 @@ def test_query_registry_has_exactly_the_18_names(lang):
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("order_index('3', 'ranks')", 0),
-        ("order_index('2', 'ranks')", 4),
-        ("order_index('K', 'ranks')", None),
-        ("order_index(null, 'ranks')", None),
-        ("in_ordering('A', 'ranks')", True),
-        ("in_ordering('K', 'ranks')", False),
-        ("in_ordering(null, 'ranks')", False),
+        ("order_index('ranks', '3')", 0),
+        ("order_index('ranks', '2')", 4),
+        ("order_index('ranks', 'K')", None),
+        ("order_index('ranks', null)", None),
+        ("in_ordering('ranks', 'A')", True),
+        ("in_ordering('ranks', 'K')", False),
+        ("in_ordering('ranks', null)", False),
         ("count([1, 1, 2])", 3),
         ("count([])", 0),
         ("count(null)", 0),
@@ -433,8 +433,8 @@ def test_next_player_id_walks_from_the_gap_of_a_removed_player(
 @pytest.mark.parametrize(
     "source",
     [
-        "order_index('3', 1)", "in_ordering('3', null)",
-        "order_index('3', 'nope')", "in_ordering('3', 'nope')",
+        "order_index(1, '3')", "in_ordering(null, '3')",
+        "order_index('nope', '3')", "in_ordering('nope', '3')",
         "count(1)", "count('abc')", "first('abc')", "last(true)",
         "without(1, 1)", "players_with_tag(1)", "players_without_tag(null)",
         "has_tag(1, 'passed')", "has_tag('p1', 1)", "player_exists(1)",
