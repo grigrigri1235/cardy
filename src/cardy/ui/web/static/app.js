@@ -102,8 +102,8 @@ function holdPage() {
   document.querySelector("main").inert = Boolean(dialog);
   $("modal-choice").inert = !$("modal-leave").hidden;
   const active = document.activeElement;
-  const usable = [document.querySelector(".topbar"), $("drawer-wire")]
-    .some((node) => node.contains(active)) && !active.hidden;
+  const usable = $("drawer-wire").contains(active)
+    || (active === $("table-leave") && !active.hidden);
   if (dialog && !dialog.contains(active) && !usable) {
     // Leaving is the one dialog where the first button is not the safe one.
     (dialog.querySelector("#leave-cancel") ?? dialog.querySelector("button"))?.focus();
