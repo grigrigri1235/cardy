@@ -19,13 +19,13 @@ from cardy.contracts.config import GameConfig
 from cardy.contracts.errors import InvalidActionError, InvalidCardError, OutOfTurnError
 from cardy.engine.adapter import EngineAdapter, make_engine
 from cardy.engine.model import Card, make_state
-from cardy.games import president
 from cardy.networking import CardyClient
 from cardy.networking.shutdown import ShutdownMode
 from cardy.protocol.messages import MessageType, WireMessage
 from cardy.ui.start_screen import host_game, join_game
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "president.json"
+RANKS = GameConfig.from_json_file(CONFIG_PATH).rules["orderings"]["ranks"]
 
 
 def seeded_config(seed: int) -> GameConfig:
@@ -79,12 +79,12 @@ def do_play(engine: EngineAdapter, player_id: str, rank: str) -> Any:
 
 
 def passed(engine: EngineAdapter) -> tuple[str, ...]:
-    return tuple(engine.get_state().custom_state["passed_player_ids"])
+    return tuple(p.player_id for p in engine.get_state().players if "passed" in p.tags)
 
 
 def _order(card: Card) -> int:
     """Lowest first; a 2 is kept for last because it beats everything."""
-    return 99 if card.attribute("rank") == "2" else president.rank_value(card)
+    return 99 if card.attribute("rank") == "2" else RANKS.index(card.attribute("rank"))
 
 
 def bot_move(engine: EngineAdapter) -> None:
@@ -240,7 +240,7 @@ def test_last_play_holder_disconnect_keeps_the_turn_and_clears_the_holder() -> N
     assert not result.game_over
     assert state.active_player_id == "c"
     assert state.table.top_card.card_id == "b-2"
-    assert state.custom_state["last_play_player_id"] is None
+    assert state.vars["round_holder"] is None
 
 
 def test_disconnect_leaving_everyone_passed_resets_for_the_holder() -> None:
@@ -286,7 +286,7 @@ def test_play_after_game_over_is_rejected() -> None:
 
 TCP_SEED = 3
 _TIMEOUT = 5.0
-_ORDER = {rank: i for i, rank in enumerate(president.RANKS)}
+_ORDER = {rank: i for i, rank in enumerate(RANKS)}
 
 
 def _next(client: CardyClient, *wanted: MessageType) -> WireMessage:
