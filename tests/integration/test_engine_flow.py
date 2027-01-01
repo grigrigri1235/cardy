@@ -39,9 +39,9 @@ from cardy.networking import CardyClient
 from cardy.networking.shutdown import ShutdownMode
 from cardy.protocol.messages import MessageType, WireMessage
 from cardy.ui.start_screen import StartScreenResult, host_game, join_game
-from tests.integration.test_genericity_gate import read_game_over
 from tests.doubles.fake_engine import wire_card
 from tests.doubles.fake_engine_functions import FakeEngineFunctions
+from tests.integration.test_genericity_gate import read_game_over
 
 SAMPLE_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "sample.json"
 
