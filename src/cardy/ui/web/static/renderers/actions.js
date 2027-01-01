@@ -61,6 +61,7 @@ function perform(action, ctx, inputs, ids = [...ctx.selectedIds]) {
     if (wrong || (empty && schema.required !== false)) {
       ctx.invalid?.(`Enter a valid value for ${schema.label ?? name}.`);
       input.focus();
+      input.scrollIntoView({ block: "center" }); // clear of the error message
       return;
     }
     if (!empty) {
