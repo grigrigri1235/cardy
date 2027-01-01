@@ -10,11 +10,15 @@ from __future__ import annotations
 import random
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import replace
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import GamePhase
 from cardy.contracts.errors import InvalidActionError
+from cardy.engine import rules
+from cardy.engine.hooks import load_hooks
 from cardy.engine.model import Card, Deck, GameState, Hand, Player, Table
+from cardy.interpreter.runtime import RuleInterpreter
 
 
 def create_game(config: GameConfig) -> GameState:
@@ -61,6 +65,7 @@ def start_game(
     state: GameState,
     players: Sequence[tuple[str, str]],
     rng: random.Random | None = None,
+    interpreter: RuleInterpreter | None = None,
 ) -> GameState:
     """Seat *players*, shuffle, deal, and return the state in phase ``PLAYING``.
 
@@ -91,6 +96,13 @@ def start_game(
     - an empty ``table``
     - ``active_player_id`` = the first player's id
     - ``winner_id = None``, ``turn_number = 0``, ``end_reason = None``
+    - ``vars``: the start values from the rules of the interpreter
+    - ``turn_direction = 1``, no player tags and no open choice
+
+    Then the ``setup`` effects of the rules run (a ``set_turn`` there picks the
+    first player) and ``public_state`` and ``available_actions`` are computed.
+    ``interpreter=None`` means ``RuleInterpreter(state.config)``. If anything
+    fails, *rng* is left as it was.
     """
     if not isinstance(state, GameState):
         raise TypeError(f"state must be a GameState, got {type(state).__name__}.")
@@ -141,6 +153,9 @@ def start_game(
         )
 
     active_rng = random.Random() if rng is None else rng
+    rng_before = (
+        active_rng.getstate() if isinstance(active_rng, random.Random) else None
+    )
     cards = list(state.deck.cards)
     active_rng.shuffle(cards)
 
@@ -154,7 +169,7 @@ def start_game(
     )
     remaining_deck = Deck(tuple(cards[cards_needed:]))
 
-    return GameState(
+    dealt = GameState(
         config=state.config,
         phase=GamePhase.PLAYING,
         players=seated_players,
@@ -164,7 +179,35 @@ def start_game(
         winner_id=None,
         turn_number=0,
         end_reason=None,
+        turn_direction=1,
     )
+    if interpreter is None and state.config.hooks:
+        # Old hook path, removed with it in #135.
+        return rules.with_hook_actions(dealt, load_hooks(state.config))
+    try:
+        if interpreter is None:
+            interpreter = RuleInterpreter(state.config)
+        return _run_setup(dealt, interpreter, active_rng)
+    except Exception:
+        if rng_before is not None:
+            active_rng.setstate(rng_before)
+        raise
+
+
+def _run_setup(
+    state: GameState, interpreter: RuleInterpreter, rng: random.Random
+) -> GameState:
+    state = replace(state, vars=interpreter.rules.get("vars", {}))
+    effects = interpreter.rules.get("setup", ())
+    if not effects:
+        return rules.refresh_view(state, interpreter)
+    result = interpreter.run(effects, state, rng=rng, path="rules.setup")
+    state = result.state
+    if result.plan is not None:
+        state = replace(state, active_player_id=result.plan.target)
+    state = rules.refresh_view(state, interpreter)
+    rng.setstate(result.rng.getstate())
+    return state
 
 
 __all__ = ["create_game", "start_game"]

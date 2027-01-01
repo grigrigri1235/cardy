@@ -20,7 +20,7 @@ from cardy.networking import (
     ServerConfig,
 )
 from cardy.protocol.messages import MessageType, WireMessage
-from tests.doubles.fake_engine import FakeGameEngine
+from tests.doubles.fake_engine import FakeGameEngine, wire_card
 
 HANDS = {
     "player-1": ["a1", "a2", "a3"],
@@ -89,8 +89,8 @@ def _states(*clients: CardyClient) -> list[dict[str, Any]]:
     return payloads
 
 
-def _passed(state: dict[str, Any]) -> dict[str, bool]:
-    return {p["player_id"]: p["has_passed"] for p in state["players"]}
+def _tags(state: dict[str, Any]) -> dict[str, bool]:
+    return {p["player_id"]: p["tags"] for p in state["players"]}
 
 
 def test_action_play_updates_table_and_hand_for_all_clients() -> None:
@@ -102,11 +102,11 @@ def test_action_play_updates_table_and_hand_for_all_clients() -> None:
             assert st["active_player_id"] == "player-2"
             assert st["table"]["count"] == 2
             assert [c["card_id"] for c in st["table"]["cards"]] == ["a1", "a2"]
-        assert st_a["you"]["hand"] == [{"card_id": "a3"}]
+        assert st_a["you"]["hand"] == [wire_card("a3")]
         assert next(p for p in st_b["players"] if p["player_id"] == "player-1")["card_count"] == 1
 
 
-def test_action_pass_advances_turn_and_marks_player_passed() -> None:
+def test_action_pass_advances_turn_and_marks_player_tags() -> None:
     with _started_game() as (alice, bob, carol):
         alice.send_play(["a1"])
         _states(alice, bob, carol)
@@ -115,7 +115,7 @@ def test_action_pass_advances_turn_and_marks_player_passed() -> None:
         for st in _states(alice, bob, carol):
             assert st["active_player_id"] == "player-3"
             assert st["table"]["count"] == 1
-            assert _passed(st) == {"player-1": False, "player-2": True, "player-3": False}
+            assert not any(_tags(st).values())
             assert st["last_action"]["action_type"] == "pass"
             assert st["last_action"]["player_id"] == "player-2"
 
@@ -156,7 +156,7 @@ def test_invalid_card_in_action_play_errors_only_the_sender() -> None:
 
         alice.send_play(["a1"])
         for st in _states(alice, bob, carol):
-            assert st["last_action"]["cards"] == [{"card_id": "a1"}]
+            assert st["last_action"]["cards"] == [wire_card("a1")]
             assert st["table"]["count"] == 1
 
 
@@ -189,7 +189,9 @@ def test_all_clients_receive_identical_last_action() -> None:
             "player_id": "player-1",
             "username": "Alice",
             "action_type": "play",
-            "cards": [{"card_id": "a1"}, {"card_id": "a2"}],
+            "cards": [wire_card("a1"), wire_card("a2")],
+            "summary": "",
+            "details": {},
         }
         for st in states:
             assert st["last_action"] == expected
@@ -201,24 +203,26 @@ def test_all_clients_receive_identical_last_action() -> None:
             "username": "Bob",
             "action_type": "pass",
             "cards": [],
+            "summary": "",
+            "details": {},
         }
         for st in states:
             assert st["last_action"] == expected_pass
 
 
-def test_has_passed_appears_and_resets_when_sub_round_clears() -> None:
+def test_table_clears_when_every_other_player_has_tags() -> None:
     with _started_game() as (alice, bob, carol):
         alice.send_play(["a1"])
         _states(alice, bob, carol)
 
         bob.send_pass()
         for st in _states(alice, bob, carol):
-            assert _passed(st) == {"player-1": False, "player-2": True, "player-3": False}
+            assert not any(_tags(st).values())
 
-        # Carol passes too: only Alice remains, the table clears and flags reset.
+        # Carol passes too: only Alice remains and the table clears.
         carol.send_pass()
         for st in _states(alice, bob, carol):
-            assert _passed(st) == {"player-1": False, "player-2": False, "player-3": False}
+            assert not any(_tags(st).values())
             assert st["table"]["count"] == 0
             assert st["active_player_id"] == "player-1"
             assert st["last_action"]["action_type"] == "pass"
@@ -228,4 +232,4 @@ def test_has_passed_appears_and_resets_when_sub_round_clears() -> None:
         alice.send_play(["a2"])
         for st in _states(alice, bob, carol):
             assert st["last_action"]["action_type"] == "play"
-            assert not any(_passed(st).values())
+            assert not any(_tags(st).values())

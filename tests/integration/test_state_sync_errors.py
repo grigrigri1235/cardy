@@ -37,7 +37,7 @@ from cardy.networking import (
 )
 from cardy.protocol.framing import FrameReader, send_message
 from cardy.protocol.messages import MessageType, WireMessage, make_message
-from tests.doubles.fake_engine import FakeGameEngine
+from tests.doubles.fake_engine import FakeGameEngine, wire_card
 
 
 def _recv_until_type(
@@ -207,9 +207,9 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
 
             assert lobby.phase is GamePhase.PLAYING
             expected_players_init = [
-                {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True, "has_passed": False},
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": False, "has_passed": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 1, "is_active": False, "has_passed": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True, "tags": []},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": False, "tags": []},
+                {"player_id": "player-3", "username": "Carol", "card_count": 1, "is_active": False, "tags": []},
             ]
             for payload in (st_a, st_b, st_c):
                 assert payload["phase"] == "PLAYING"
@@ -223,23 +223,26 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
                         "username",
                         "card_count",
                         "is_active",
-                        "has_passed",
+                        "tags",
                     }
 
             assert st_a["you"] == {
                 "player_id": "player-1",
                 "username": "Alice",
-                "hand": [{"card_id": "alice-c1"}, {"card_id": "alice-c2"}],
+                "hand": [wire_card("alice-c1"), wire_card("alice-c2")], "available_actions": [
+                    {"action_type": "play", "label": "Play", "playable_card_ids": ["alice-c1", "alice-c2"], "min_cards": 1, "max_cards": 2, "params_schema": {}},
+                    {"action_type": "pass", "label": "Pass", "playable_card_ids": [], "min_cards": 0, "max_cards": 0, "params_schema": {}},
+                ],
             }
             assert st_b["you"] == {
                 "player_id": "player-2",
                 "username": "Bob",
-                "hand": [{"card_id": "bob-c1"}, {"card_id": "bob-c2"}],
+                "hand": [wire_card("bob-c1"), wire_card("bob-c2")], "available_actions": [],
             }
             assert st_c["you"] == {
                 "player_id": "player-3",
                 "username": "Carol",
-                "hand": [{"card_id": "carol-c1"}],
+                "hand": [wire_card("carol-c1")], "available_actions": [],
             }
 
             # Verify strict hand secrecy at raw JSON serialization boundary
@@ -292,22 +295,22 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             s2_c = _recv_until_type(carol, MessageType.STATE_UPDATE).payload
 
             expected_players_turn2 = [
-                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": False, "has_passed": False},
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 1, "is_active": False, "has_passed": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": False, "tags": []},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "tags": []},
+                {"player_id": "player-3", "username": "Carol", "card_count": 1, "is_active": False, "tags": []},
             ]
             for payload in (s2_a, s2_b, s2_c):
                 assert payload["active_player_id"] == "player-2"
                 assert payload["table"] == {
-                    "cards": [{"card_id": "alice-c1"}],
-                    "top_card": {"card_id": "alice-c1"},
+                    "cards": [wire_card("alice-c1")],
+                    "top_card": wire_card("alice-c1"),
                     "count": 1,
                 }
                 assert payload["players"] == expected_players_turn2
 
-            assert s2_a["you"]["hand"] == [{"card_id": "alice-c2"}]
-            assert s2_b["you"]["hand"] == [{"card_id": "bob-c1"}, {"card_id": "bob-c2"}]
-            assert s2_c["you"]["hand"] == [{"card_id": "carol-c1"}]
+            assert s2_a["you"]["hand"] == [wire_card("alice-c2")]
+            assert s2_b["you"]["hand"] == [wire_card("bob-c1"), wire_card("bob-c2")]
+            assert s2_c["you"]["hand"] == [wire_card("carol-c1")]
             _assert_no_opponent_card_ids(s2_a, forbidden=("bob-c1", "bob-c2", "carol-c1"))
             _assert_no_opponent_card_ids(s2_b, forbidden=("alice-c2", "carol-c1"))
             _assert_no_opponent_card_ids(s2_c, forbidden=("alice-c2", "bob-c1", "bob-c2"))
@@ -321,12 +324,12 @@ def test_multi_client_lobby_sync_individualized_state_isolation_errors_and_game_
             for payload in (s3_a, s3_b, s3_c):
                 assert payload["active_player_id"] == "player-3"
                 assert payload["table"] == {
-                    "cards": [{"card_id": "alice-c1"}, {"card_id": "bob-c2"}],
-                    "top_card": {"card_id": "bob-c2"},
+                    "cards": [wire_card("alice-c1"), wire_card("bob-c2")],
+                    "top_card": wire_card("bob-c2"),
                     "count": 2,
                 }
 
-            assert s3_b["you"]["hand"] == [{"card_id": "bob-c1"}]
+            assert s3_b["you"]["hand"] == [wire_card("bob-c1")]
             _assert_no_opponent_card_ids(s3_a, forbidden=("bob-c1", "carol-c1"))
             _assert_no_opponent_card_ids(s3_b, forbidden=("alice-c2", "carol-c1"))
             _assert_no_opponent_card_ids(s3_c, forbidden=("alice-c2", "bob-c1"))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from cardy.contracts.engine import (
+    AvailableAction,
     CardProtocol,
     GameEngineProtocol,
     ACTION_PASS,
@@ -189,3 +190,20 @@ def test_old_play_card_action_still_sets_last_action() -> None:
     result = engine.handle_action(PlayCardAction(player_id="p1", card_id="a1"))
     assert result.state.last_action is not None
     assert [c.card_id for c in result.state.last_action.cards] == ["a1"]
+
+
+def test_fake_engine_publishes_actions_for_the_active_player() -> None:
+    engine = FakeGameEngine(hands={"p1": ["c1", "c2"], "p2": ["c3"]})
+    state = engine.start_game([("p1", "Alice"), ("p2", "Bob")])
+    assert state.available_actions == (
+        AvailableAction("play", "Play", ("c1", "c2"), 1, 2),
+        AvailableAction("pass", "Pass"),
+    )
+    finished = engine.handle_action(_play("p1", "c1", "c2")).state
+    assert finished.available_actions == ()
+
+
+def test_fake_engine_passes_card_display_to_its_states() -> None:
+    display = {"label_template": "{a}"}
+    engine = FakeGameEngine(card_display=display)
+    assert engine.start_game([("p1", "A"), ("p2", "B")]).card_display == display

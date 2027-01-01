@@ -18,6 +18,7 @@ from cardy.networking import CardyClient
 from cardy.networking.shutdown import ShutdownMode
 from cardy.protocol.messages import MessageType, WireMessage
 from cardy.ui.start_screen import StartScreenResult, host_game, join_game
+from tests.doubles.fake_engine import wire_card
 
 _TIMEOUT = 5.0
 _CONFIG = {
@@ -92,6 +93,6 @@ def test_action_play_and_pass_on_real_engine(
     active.send_play([card])
     new_states = {c: _next(c, MessageType.STATE_UPDATE).payload for c in (hana, omar)}
     for state in new_states.values():
-        assert state["table"]["top_card"] == {"card_id": card}
+        assert state["table"]["top_card"] == wire_card(card)
         assert state["active_player_id"] == other.player_id
     assert card not in _hand(new_states[active])

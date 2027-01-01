@@ -19,6 +19,7 @@ from cardy.contracts.engine import (
 from cardy.contracts.errors import PlayerNotFoundError
 from cardy.engine.model import Card, Deck, GameState, Hand, Player, Table, make_state, with_hand
 from cardy.networking.serializer import serialize_state_for_player
+from tests.doubles.fake_engine import wire_card
 
 
 def _playing_state(sample_config: GameConfig) -> GameState:
@@ -127,14 +128,14 @@ def test_serializer_reads_model_state_and_never_leaks_deck_or_seed() -> None:
     payload = serialize_state_for_player(state, "player-7")
 
     assert payload["phase"] == "PLAYING"
-    assert payload["you"]["hand"] == [{"card_id": "card-003"}]
+    assert payload["you"]["hand"] == [wire_card("card-003")]
     assert payload["players"] == [
-        {"player_id": "player-4", "username": "Alice", "card_count": 2, "is_active": True, "has_passed": False},
-        {"player_id": "player-7", "username": "Bob", "card_count": 1, "is_active": False, "has_passed": False},
+        {"player_id": "player-4", "username": "Alice", "card_count": 2, "is_active": True, "tags": []},
+        {"player_id": "player-7", "username": "Bob", "card_count": 1, "is_active": False, "tags": []},
     ]
     assert payload["table"] == {
-        "cards": [{"card_id": "card-004"}],
-        "top_card": {"card_id": "card-004"},
+        "cards": [wire_card("card-004")],
+        "top_card": wire_card("card-004"),
         "count": 1,
     }
 

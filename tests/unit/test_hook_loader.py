@@ -117,8 +117,11 @@ def test_adapter_without_hooks_uses_default_hooks() -> None:
 def test_play_runs_hooks_in_order_through_the_adapter() -> None:
     adapter = EngineAdapter(_config(_all_fake()))
     adapter.start_game(PLAYERS)
+    fake_hooks.reset()  # the start already listed the offered actions
     adapter.handle_action(_play(adapter))
-    assert fake_hooks.CALLS == ["validate_action", "apply_action", "check_end", "next_turn"]
+    pipeline = ["validate_action", "apply_action", "check_end", "next_turn"]
+    assert fake_hooks.CALLS[:4] == pipeline
+    assert set(fake_hooks.CALLS[4:]) <= {"validate_action"}
 
 
 def test_pass_and_multi_card_reach_loaded_hooks() -> None:
@@ -127,15 +130,17 @@ def test_pass_and_multi_card_reach_loaded_hooks() -> None:
     adapter.handle_action(_play(adapter, 2))
     active = adapter.get_state().active_player_id
     adapter.handle_action(GameAction(active, "pass", {}))
-    assert fake_hooks.CALLS.count("validate_action") == 2
+    assert fake_hooks.CALLS.count("apply_action") == 2
     assert adapter.get_state().last_action.action_type == "pass"
 
 
 def test_removal_runs_removed_hook_then_check_end() -> None:
     adapter = EngineAdapter(_config(_all_fake(), min_players=2))
     adapter.start_game([("p1", "A"), ("p2", "B"), ("p3", "C")])
+    fake_hooks.reset()
     adapter.remove_player("p3")
-    assert fake_hooks.CALLS == ["on_player_removed", "check_end"]
+    assert fake_hooks.CALLS[:2] == ["on_player_removed", "check_end"]
+    assert set(fake_hooks.CALLS[2:]) <= {"validate_action"}
 
 
 @pytest.mark.parametrize(

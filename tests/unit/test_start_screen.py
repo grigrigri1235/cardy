@@ -632,3 +632,65 @@ def test_start_host_session_connects_host_before_on_server_started_preventing_lo
                 host_res.client.close()
                 if host_res.server is not None and host_res.server.is_running:
                     host_res.server.stop()
+
+
+def test_host_and_join_forward_callbacks_before_first_lobby_update(
+    tmp_path: Path,
+) -> None:
+    config_path = _write_config_file(tmp_path / "config.json")
+    seen: dict[str, list[WireMessage]] = {"host": [], "join": []}
+    got_lobby = {"host": threading.Event(), "join": threading.Event()}
+    dropped = threading.Event()
+    disconnects: dict[str, list[Exception | None]] = {"host": [], "join": []}
+
+    def _on_message(who: str) -> Any:
+        def _callback(msg: WireMessage) -> None:
+            seen[who].append(msg)
+            if msg.type is MessageType.LOBBY_UPDATE:
+                got_lobby[who].set()
+
+        return _callback
+
+    def _on_disconnect(who: str) -> Any:
+        def _callback(reason: Exception | None) -> None:
+            disconnects[who].append(reason)
+            if all(disconnects.values()):
+                dropped.set()
+
+        return _callback
+
+    host = host_game(
+        config_path,
+        "alice",
+        engine_factory=lambda cfg: FakeGameEngine(),
+        on_message=_on_message("host"),
+        on_disconnect=_on_disconnect("host"),
+    )
+    guest: StartScreenResult | None = None
+    try:
+        guest = join_game(
+            host.host,
+            host.port,
+            "bob",
+            on_message=_on_message("join"),
+            on_disconnect=_on_disconnect("join"),
+        )
+        assert got_lobby["host"].wait(3.0)
+        assert got_lobby["join"].wait(3.0)
+        # The client queue still receives what the callback saw.
+        queued = _recv_until_type(guest.client, MessageType.LOBBY_UPDATE)
+        assert queued in seen["join"]
+
+        assert host.server is not None
+        host.server.stop()
+        assert dropped.wait(3.0)
+        _wait_for_eof(host.client)
+        _wait_for_eof(guest.client)
+        assert len(disconnects["host"]) == 1
+        assert len(disconnects["join"]) == 1
+    finally:
+        if guest is not None:
+            guest.client.close()
+        host.client.close()
+        if host.server is not None:
+            host.server.stop()

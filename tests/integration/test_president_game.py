@@ -304,7 +304,7 @@ def _next(client: CardyClient, *wanted: MessageType) -> WireMessage:
 
 
 def _rank(card: dict[str, Any]) -> str:
-    return card["rank"]
+    return card["attributes"]["rank"]
 
 
 def _choose(hand: list[dict[str, Any]], top: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -364,11 +364,11 @@ def test_three_clients_play_president_to_a_win_over_tcp(
         hand = states[c]["you"]["hand"]
         assert len(hand) == 13
         for card in hand:
-            assert isinstance(card["rank"], str) and isinstance(card["suit"], str)
+            assert all(isinstance(card["attributes"][k], str) for k in ("rank", "suit"))
             dealt.add(card["card_id"])
         assert [p["card_count"] for p in states[c]["players"]] == [13, 13, 13]
     assert len(dealt) == 39
-    assert all(not p["has_passed"] for p in states[clients[0]]["players"])
+    assert all(p["tags"] == [] for p in states[clients[0]]["players"])
     assert states[clients[0]]["last_action"] is None
 
     first = by_id[states[clients[0]]["active_player_id"]]
@@ -383,7 +383,7 @@ def test_three_clients_play_president_to_a_win_over_tcp(
     first.send_play(two_cards)
     assert _next(first, MessageType.ERROR).payload["code"] == "INVALID_ACTION"
 
-    seen = {"pass": False, "has_passed": False, "reset": False, "two_clears": False, "low_card": False}
+    seen = {"pass": False, "reset": False, "two_clears": False, "low_card": False}
     over: dict[str, Any] | None = None
     for _ in range(400):
         state = states[clients[0]]
@@ -423,18 +423,12 @@ def test_three_clients_play_president_to_a_win_over_tcp(
             seen["pass"] = True
             if new["table"]["count"] == 0:
                 seen["reset"] = True
-                assert not any(p["has_passed"] for p in new["players"])
-            else:
-                assert next(
-                    p for p in new["players"] if p["player_id"] == actor.player_id
-                )["has_passed"]
-                seen["has_passed"] = True
         else:
             assert last["action_type"] == "play"
             assert [c["card_id"] for c in last["cards"]] == [card["card_id"]]
-            assert last["cards"][0]["rank"] == card["rank"]
+            assert _rank(last["cards"][0]) == _rank(card)
             assert len(new["you"]["hand"]) == len(hand) - 1
-            if card["rank"] == "2":
+            if _rank(card) == "2":
                 assert new["table"]["count"] == 0 and new["table"]["top_card"] is None
                 assert new["active_player_id"] == actor.player_id
                 seen["two_clears"] = True
