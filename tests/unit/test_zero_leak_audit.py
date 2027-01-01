@@ -25,20 +25,9 @@ class Leak(NamedTuple):
     text: str
 
 
-# Path under src/cardy/ -> rules that file may still break. Temporary.
-# An entry that no longer matches anything fails the audit, so delete it in the
-# same change that removes the leak.
-ALLOWLIST: dict[str, set[str]] = {
-    # #141 deletes the DEPRECATED constants, their exports and contracts/hooks.py.
-    "contracts/__init__.py": {"legacy-symbol"},
-    "contracts/config.py": {"legacy-symbol"},
-    "contracts/engine.py": {"legacy-symbol"},
-    "contracts/hooks.py": {"game-name", "legacy-symbol"},
-    "protocol/messages.py": {"legacy-symbol"},
-    # #136 makes the router and client generic.
-    "networking/client.py": {"legacy-symbol"},
-    "networking/router.py": {"legacy-symbol"},
-}
+# Path under src/cardy/ -> rules that file may still break. No Python file may;
+# the only exemption left is the ``@v02-compat`` block in app.js.
+ALLOWLIST: dict[str, set[str]] = {}
 
 
 def _words(*words: str) -> str:
