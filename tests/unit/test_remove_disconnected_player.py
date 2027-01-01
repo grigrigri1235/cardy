@@ -17,9 +17,9 @@ import pytest
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
     EngineResult,
+    GameAction,
     GamePhase,
     GameStateProtocol,
-    PlayCardAction,
 )
 from cardy.contracts.errors import EngineError, PlayerNotFoundError
 from cardy.networking.broadcaster import StateBroadcaster
@@ -388,11 +388,11 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             assert "b1" not in json.dumps(u3)
 
             # Remaining players continue playing normally: Carol out-of-turn fails, Bob plays -> Carol's turn
-            c3.send_play_card("c1")
+            c3.send_action("play", {"card_ids": ["c1"]})
             err = _recv_until_type(c3, MessageType.ERROR).payload
             assert err["code"] == "OUT_OF_TURN"
 
-            c2.send_play_card("b1")
+            c2.send_action("play", {"card_ids": ["b1"]})
             after_b1_c2 = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             after_b1_c3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_b1_c2["active_player_id"] == "player-3"
@@ -401,7 +401,7 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             assert after_b1_c3["you"]["hand"] == [wire_card("c1"), wire_card("c2")]
 
             # Carol plays next card -> turn returns to Bob
-            c3.send_play_card("c1")
+            c3.send_action("play", {"card_ids": ["c1"]})
             after_c1_c2 = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             after_c1_c3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_c1_c2["active_player_id"] == "player-2"
@@ -455,17 +455,17 @@ def test_midgame_non_active_player_disconnect_preserves_active_turn_and_continue
                 ]
 
             # Alice plays her cards and wins the game cleanly with Carol remaining
-            c1.send_play_card("a1")
+            c1.send_action("play", {"card_ids": ["a1"]})
             next_u1 = _recv_until_type(c1, MessageType.STATE_UPDATE).payload
             next_u3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert next_u1["active_player_id"] == "player-3"
             assert next_u3["active_player_id"] == "player-3"
 
-            c3.send_play_card("c1")
+            c3.send_action("play", {"card_ids": ["c1"]})
             assert _recv_until_type(c1, MessageType.STATE_UPDATE).payload["active_player_id"] == "player-1"
             _recv_until_type(c3, MessageType.STATE_UPDATE)
 
-            c1.send_play_card("a2")
+            c1.send_action("play", {"card_ids": ["a2"]})
             go1 = _recv_until_type(c1, MessageType.GAME_OVER).payload
             go3 = _recv_until_type(c3, MessageType.GAME_OVER).payload
             assert go1["winner_id"] == "player-1"
@@ -669,7 +669,7 @@ def test_engine_error_and_player_not_found_resilience_in_remove_player() -> None
         def start_game(self, players: Any) -> GameStateProtocol:
             raise NotImplementedError
 
-        def handle_action(self, action: PlayCardAction) -> EngineResult:
+        def handle_action(self, action: GameAction) -> EngineResult:
             raise NotImplementedError
 
         def remove_player(self, player_id: str) -> EngineResult:

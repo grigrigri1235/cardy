@@ -17,7 +17,6 @@ from cardy.contracts.engine import (
     GameAction,
     GamePhase,
     GameStateProtocol,
-    PlayCardAction,
 )
 from cardy.networking.client import CardyClient, ClientError
 from cardy.networking.lobby import LobbyManager
@@ -205,13 +204,16 @@ def test_commands_before_join_are_rejected_with_handshake_required() -> None:
             assert err1 is not None and err1["type"] == "ERROR"
             assert err1["payload"]["code"] == "HANDSHAKE_REQUIRED"
 
-            send_message(sock, make_message(MessageType.PLAY_CARD, {"card_id": "c-0-0"}))
+            send_message(
+                sock,
+                make_message(MessageType.ACTION, {"action_type": "play", "payload": {"card_ids": ["c-0-0"]}}),
+            )
             err2 = reader.recv_message(sock)
             assert err2 is not None and err2["type"] == "ERROR"
             assert err2["payload"]["code"] == "HANDSHAKE_REQUIRED"
 
 
-def test_play_card_before_start_game_is_rejected() -> None:
+def test_play_before_start_game_is_rejected() -> None:
     server, engine, lobby, _router = _make_session()
     with server:
         with CardyClient() as c1, CardyClient() as c2:
@@ -220,7 +222,7 @@ def test_play_card_before_start_game_is_rejected() -> None:
             _recv_until_type(c1, MessageType.LOBBY_UPDATE)
             _recv_until_type(c2, MessageType.LOBBY_UPDATE)
 
-            c1.send_play_card("c-0-0")
+            c1.send_action("play", {"card_ids": ["c-0-0"]})
             err = _recv_until_type(c1, MessageType.ERROR)
             assert err["code"] == "INVALID_ACTION"
             assert lobby.phase is GamePhase.LOBBY
@@ -317,11 +319,11 @@ def test_default_state_notifier_fallback_broadcasts_state_update() -> None:
 
 
 # ---------------------------------------------------------------------------
-# PLAY_CARD Routing, Engine Errors, Security & GAME_OVER
+# Play Routing, Engine Errors, Security & GAME_OVER
 # ---------------------------------------------------------------------------
 
 
-def test_play_card_routes_to_engine_and_handles_out_of_turn_and_invalid_card() -> None:
+def test_play_routes_to_engine_and_handles_out_of_turn_and_invalid_card() -> None:
     server, engine, _lobby, _router = _make_session(
         hands={"player-1": ["a1", "a2"], "player-2": ["b1", "b2"]},
     )
@@ -337,31 +339,34 @@ def test_play_card_routes_to_engine_and_handles_out_of_turn_and_invalid_card() -
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
             # Out-of-turn play by Bob -> OUT_OF_TURN
-            c2.send_play_card("b1")
+            c2.send_action("play", {"card_ids": ["b1"]})
             err_turn = _recv_until_type(c2, MessageType.ERROR)
             assert err_turn["code"] == "OUT_OF_TURN"
 
             # Spoofed player_id in payload from Bob -> still bound to Bob (player-2) -> OUT_OF_TURN
-            c2.send(MessageType.PLAY_CARD, {"card_id": "a1", "player_id": "player-1"})
+            c2.send(
+                MessageType.ACTION,
+                {
+                    "action_type": "play",
+                    "player_id": "player-1",
+                    "payload": {"card_ids": ["a1"], "player_id": "player-1"},
+                },
+            )
             err_spoof = _recv_until_type(c2, MessageType.ERROR)
             assert err_spoof["code"] == "OUT_OF_TURN"
 
-            # Invalid/missing card_id in payload -> INVALID_ACTION
-            c1.send(MessageType.PLAY_CARD, {"card_id": "   "})
-            err_blank = _recv_until_type(c1, MessageType.ERROR)
-            assert err_blank["code"] == "INVALID_ACTION"
-
-            c1.send(MessageType.PLAY_CARD, {})
+            # Missing card ids in payload -> INVALID_ACTION
+            c1.send_action("play", {})
             err_missing = _recv_until_type(c1, MessageType.ERROR)
             assert err_missing["code"] == "INVALID_ACTION"
 
             # Active player plays card not in hand -> INVALID_CARD
-            c1.send_play_card("not-in-hand")
+            c1.send_action("play", {"card_ids": ["not-in-hand"]})
             err_card = _recv_until_type(c1, MessageType.ERROR)
             assert err_card["code"] == "INVALID_CARD"
 
             # Valid play by Alice -> table updated, turn advances to Bob
-            c1.send_play_card("a1")
+            c1.send_action("play", {"card_ids": ["a1"]})
             st1 = _recv_until_type(c1, MessageType.STATE_UPDATE)
             st2 = _recv_until_type(c2, MessageType.STATE_UPDATE)
             assert st1["active_player_id"] == "player-2"
@@ -373,7 +378,7 @@ def test_play_card_routes_to_engine_and_handles_out_of_turn_and_invalid_card() -
             assert state.active_player_id == "player-2"
 
 
-def test_winning_play_card_triggers_game_over_and_rejects_further_plays() -> None:
+def test_winning_play_triggers_game_over_and_rejects_further_plays() -> None:
     game_over_results: list[EngineResult] = []
     server, engine, lobby, router = _make_session(
         hands={"player-1": ["last-card"], "player-2": ["b1", "b2"]},
@@ -390,7 +395,7 @@ def test_winning_play_card_triggers_game_over_and_rejects_further_plays() -> Non
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
             # Play winning card using default fallback GAME_OVER broadcaster
-            c1.send_play_card("last-card")
+            c1.send_action("play", {"card_ids": ["last-card"]})
             go1 = _recv_until_type(c1, MessageType.GAME_OVER)
             go2 = _recv_until_type(c2, MessageType.GAME_OVER)
             expected_go = {
@@ -404,8 +409,8 @@ def test_winning_play_card_triggers_game_over_and_rejects_further_plays() -> Non
             assert lobby.phase is GamePhase.FINISHED
             assert engine.get_state().phase is GamePhase.FINISHED
 
-            # Further PLAY_CARD after FINISHED is rejected
-            c2.send_play_card("b1")
+            # Further play after FINISHED is rejected
+            c2.send_action("play", {"card_ids": ["b1"]})
             err_finished = _recv_until_type(c2, MessageType.ERROR)
             assert err_finished["code"] == "INVALID_ACTION"
 
@@ -420,7 +425,7 @@ def test_winning_play_card_triggers_game_over_and_rejects_further_plays() -> Non
             c2.connect(server2.host, server2.port, "Bob")
             c1.send_start_game()
             _recv_until_type(c1, MessageType.STATE_UPDATE)
-            c1.send_play_card("only-card")
+            c1.send_action("play", {"card_ids": ["only-card"]})
             assert wait_until(lambda: len(game_over_results) == 1)
             assert game_over_results[0].game_over is True
             assert game_over_results[0].winner_id == "player-1"
@@ -642,9 +647,9 @@ def test_action_play_and_pass_reach_engine_as_game_action_with_bound_player_id()
         with CardyClient() as c1, CardyClient() as c2:
             _start_two_player_game(server, c1, c2)
 
-            c1.send_play(["a1", "a2"])
+            c1.send_action("play", {"card_ids": ["a1", "a2"]})
             _recv_until_type(c1, MessageType.STATE_UPDATE)
-            c2.send_pass()
+            c2.send_action("pass")
             _recv_until_type(c2, MessageType.STATE_UPDATE)
             # Spoofed player_ids (outer and inner) are ignored.
             c2.send(
@@ -742,7 +747,7 @@ def test_action_payload_nested_too_deep_to_freeze_gets_invalid_action() -> None:
     assert engine.actions == []
 
 
-def test_action_outside_playing_phase_is_rejected_and_play_card_still_routes() -> None:
+def test_action_outside_playing_phase_is_rejected_then_routes() -> None:
     server, engine, _lobby, _router = _make_recording_session()
     with server:
         with CardyClient() as c1, CardyClient() as c2:
@@ -751,7 +756,7 @@ def test_action_outside_playing_phase_is_rejected_and_play_card_still_routes() -
             _recv_until_type(c1, MessageType.LOBBY_UPDATE)
             _recv_until_type(c2, MessageType.LOBBY_UPDATE)
 
-            c1.send_pass()
+            c1.send_action("pass")
             err = _recv_until_type(c1, MessageType.ERROR)
             assert err["code"] == "INVALID_ACTION"
             assert engine.actions == []
@@ -760,13 +765,14 @@ def test_action_outside_playing_phase_is_rejected_and_play_card_still_routes() -
             _recv_until_type(c1, MessageType.STATE_UPDATE)
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
-            c1.send_play_card("a1")
+            c1.send_action("play", {"card_ids": ["a1"]})
             _recv_until_type(c1, MessageType.STATE_UPDATE)
 
     assert len(engine.actions) == 1
-    legacy = engine.actions[0]
-    assert isinstance(legacy, PlayCardAction)
-    assert (legacy.player_id, legacy.card_id) == ("player-1", "a1")
+    routed = engine.actions[0]
+    assert isinstance(routed, GameAction)
+    assert (routed.player_id, routed.action_type) == ("player-1", "play")
+    assert dict(routed.payload) == {"card_ids": ("a1",)}
 
 
 def test_action_handler_is_registered_on_attach_and_removed_on_detach() -> None:

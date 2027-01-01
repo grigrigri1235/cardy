@@ -528,7 +528,7 @@ def test_two_clears_table_and_same_player_keeps_the_turn() -> None:
     assert [c.card_id for c in state.players[0].hand.cards] == ["a1"]
 
 
-def test_two_resets_passed_players_in_custom_state() -> None:
+def test_two_resets_passed_players() -> None:
     state = make_state(
         players=[
             ("p1", "A", [card("a1", "5"), card("a2", "2"), card("a3", "4")]),

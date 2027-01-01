@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import EngineResult, GamePhase, PlayCardAction
+from cardy.contracts.engine import EngineResult, GameAction, GamePhase
 from cardy.engine.adapter import make_engine
 from cardy.networking.serializer import serialize_game_over, serialize_state_for_player
 from cardy.ui.table_screen import (
@@ -325,7 +325,7 @@ def test_integration_with_real_serializer_and_fake_game_state() -> None:
     # Alice selects card #1 via resolve_card_selection and plays it
     selected_card = resolve_card_selection("1", extract_hand_card_ids(p1_payload))
     assert selected_card == "alice-c1"
-    after_alice = engine.handle_action(PlayCardAction(player_id="p1", card_id=selected_card))
+    after_alice = engine.handle_action(GameAction("p1", "play", {"card_ids": [selected_card]}))
 
     # Turn 2: Bob is now active, alice-c1 is on top of table
     p2_after_payload = serialize_state_for_player(after_alice.state, "p2")

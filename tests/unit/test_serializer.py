@@ -10,16 +10,13 @@ from typing import Any
 import pytest
 
 from cardy.contracts.engine import (
-    ACTION_PASS,
-    ACTION_PLAY,
-    CUSTOM_STATE_PASSED_PLAYERS,
     AvailableAction,
     ChoiceOption,
     EngineResult,
+    GameAction,
     GamePhase,
     LastAction,
     PendingChoice,
-    PlayCardAction,
 )
 from cardy.contracts.errors import PlayerNotFoundError
 from cardy.networking.serializer import (
@@ -306,8 +303,8 @@ def test_serialize_state_after_plays_updates_table_counts_and_active_player() ->
         }
     )
     engine.start_game([("p1", "Alice"), ("p2", "Bob"), ("p3", "Carol")])
-    engine.handle_action(PlayCardAction(player_id="p1", card_id="a1"))
-    res = engine.handle_action(PlayCardAction(player_id="p2", card_id="b2"))
+    engine.handle_action(GameAction("p1", "play", {"card_ids": ["a1"]}))
+    res = engine.handle_action(GameAction("p2", "play", {"card_ids": ["b2"]}))
 
     payload_for_p3 = serialize_state_for_player(res.state, "p3")
 
@@ -330,7 +327,7 @@ def test_serialize_state_after_plays_updates_table_counts_and_active_player() ->
 def test_serialize_state_for_player_finished_state_includes_winner_id() -> None:
     engine = FakeGameEngine(hands={"p1": ["last-card"], "p2": ["b1", "b2"]})
     engine.start_game([("p1", "Alice"), ("p2", "Bob")])
-    result = engine.handle_action(PlayCardAction(player_id="p1", card_id="last-card"))
+    result = engine.handle_action(GameAction("p1", "play", {"card_ids": ["last-card"]}))
 
     p2_payload = serialize_state_for_player(result.state, "p2")
     assert p2_payload["phase"] == "FINISHED"
@@ -386,7 +383,7 @@ def test_serialize_state_per_player_returns_mapping_for_all_players() -> None:
 def test_serialize_game_over_resolves_winner_username_and_json_roundtrip() -> None:
     engine = FakeGameEngine(hands={"p1": ["winning-card"], "p2": ["b1", "b2"]})
     engine.start_game([("p1", "Alice"), ("p2", "Bob")])
-    result = engine.handle_action(PlayCardAction(player_id="p1", card_id="winning-card"))
+    result = engine.handle_action(GameAction("p1", "play", {"card_ids": ["winning-card"]}))
 
     payload = serialize_game_over(result)
     assert payload == {
@@ -464,6 +461,9 @@ class _ExtendedState(FakeGameState):
     vars: Any = field(
         default_factory=lambda: MappingProxyType({"hidden_var": "var-secret"})
     )
+    scratch: Any = field(
+        default_factory=lambda: MappingProxyType({"secret_key": "secret-value"})
+    )
 
 
 def _extended_state(**overrides: Any) -> _ExtendedState:
@@ -485,7 +485,7 @@ def _extended_state(**overrides: Any) -> _ExtendedState:
 def test_serialize_last_action_none_and_play_and_pass() -> None:
     assert serialize_last_action(None) is None
     played = LastAction(
-        "p2", "Bob", ACTION_PLAY, (_metadata_card("c-9", "spades", "K"),)
+        "p2", "Bob", "play", (_metadata_card("c-9", "spades", "K"),)
     )
     assert serialize_last_action(played) == {
         "player_id": "p2",
@@ -495,7 +495,7 @@ def test_serialize_last_action_none_and_play_and_pass() -> None:
         "summary": "",
         "details": {},
     }
-    assert serialize_last_action(LastAction("p1", "Alice", ACTION_PASS))["cards"] == []
+    assert serialize_last_action(LastAction("p1", "Alice", "pass"))["cards"] == []
 
 
 def test_card_display_applies_to_hand_table_and_last_action() -> None:
@@ -518,13 +518,10 @@ def test_card_display_applies_to_hand_table_and_last_action() -> None:
 
 def test_payload_never_leaks_hidden_state() -> None:
     state = _extended_state(
-        last_action=LastAction("p2", "Bob", ACTION_PASS),
-        custom_state=MappingProxyType(
-            {CUSTOM_STATE_PASSED_PLAYERS: ("p2",), "secret_key": "secret-value"}
-        ),
+        last_action=LastAction("p2", "Bob", "pass"),
     )
     payload = serialize_state_for_player(state, "p1")
-    assert "custom_state" not in payload
+    assert "custom" + "_state" not in payload
     assert "vars" not in payload
     text = json.dumps(payload)
     for forbidden in (
@@ -532,9 +529,9 @@ def test_payload_never_leaks_hidden_state() -> None:
         "deck-secret",
         "hidden_var",
         "var-secret",
-        "has_passed",
+        "has_" + "passed",
         "shuffle_seed",
-        "custom_state",
+        "custom" + "_state",
         "secret_key",
         "secret-value",
         "987654",

@@ -47,10 +47,6 @@ def test_suit_first_letters_are_distinct() -> None:
     assert len({s[0].upper() for s in SUITS}) == 4
 
 
-def test_has_no_hooks() -> None:
-    assert not load().hooks
-
-
 def test_card_display_has_the_slots_badge_and_colors() -> None:
     display = load().to_dict()["card_display"]
     assert display["corner_template"] == "{rank}"

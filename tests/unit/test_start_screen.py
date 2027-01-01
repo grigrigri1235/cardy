@@ -441,7 +441,7 @@ def test_real_tcp_host_and_join_start_screen_and_game_lifecycle(tmp_path: Path) 
         assert s_join.payload["phase"] == "PLAYING"
         assert host_result.lobby.phase is GamePhase.PLAYING
 
-        host_result.client.send_play_card("ace-spades")
+        host_result.client.send_action("play", {"card_ids": ["ace-spades"]})
         go_host = _recv_until_type(host_result.client, MessageType.GAME_OVER)
         go_join = _recv_until_type(join_result.client, MessageType.GAME_OVER)
         assert go_host.payload["winner_username"] == "Alice"

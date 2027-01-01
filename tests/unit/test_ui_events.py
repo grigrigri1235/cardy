@@ -595,7 +595,7 @@ def test_disconnect_resilience_across_wait_and_send() -> None:
     assert res_opp.disconnected is True
     assert res_opp.last_state == opp_turn
 
-    # 3. ConnectionClosedError when sending PLAY_CARD
+    # 3. ConnectionClosedError when sending a play
     own_turn = _make_state_payload(local_id="player-1", active_player_id="player-1")
     c_send_err = _FakeTableClient(
         player_id="player-1",
@@ -611,7 +611,7 @@ def test_disconnect_resilience_across_wait_and_send() -> None:
     assert res_send.disconnected is True
     assert res_send.last_state == own_turn
 
-    # 4. Generic ClientError when sending PLAY_CARD allows recovery
+    # 4. Generic ClientError when sending a play allows recovery
     class _RecoveringClient(_FakeTableClient):
         def __init__(self) -> None:
             super().__init__(
@@ -867,7 +867,7 @@ def test_local_turn_drains_queued_game_over_before_send_and_on_connection_closed
                 return []
             return self._poll_batches.popleft()
 
-    # Case 1: GAME_OVER arrives while waiting at input_fn (drained before send_play)
+    # Case 1: GAME_OVER arrives while waiting at input_fn (drained before the play is sent)
     c_pre = _PollableTableClient(
         pre_send_msgs=[WireMessage(MessageType.GAME_OVER, forfeit_go)]
     )
@@ -884,7 +884,7 @@ def test_local_turn_drains_queued_game_over_before_send_and_on_connection_closed
     assert res_pre.disconnected is False
     assert sum("================== GAME OVER ==================" in line for line in out_pre) == 1
 
-    # Case 2: GAME_OVER queued when send_play raises ConnectionClosedError
+    # Case 2: GAME_OVER queued when sending the play raises ConnectionClosedError
     finished_state = _make_state_payload(
         phase="FINISHED",
         local_id="player-1",
