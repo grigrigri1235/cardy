@@ -6,17 +6,15 @@
 const HEX_COLOUR = /^#[0-9A-Fa-f]{6}$/;
 let shownChoice = ""; // what the open choice window holds, so it is not rebuilt
 
-const capitalised = (name) =>
-  String(name).replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
-
 function el(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
   return node;
 }
 
+// A `simple` action takes no cards, so the selection does not matter to it.
 function fits(action, selectedIds) {
-  if (action.max_cards === 0) return true;
+  if (action.kind !== "card_selection") return true;
   const count = selectedIds.size;
   return count >= action.min_cards && count <= action.max_cards
     && [...selectedIds].every((id) => action.playable_card_ids.includes(id));
@@ -48,7 +46,7 @@ function paramInput(name, schema) {
 // Sends the action with the selected cards, or with `ids`, and its inputs.
 function perform(action, ctx, inputs, ids = [...ctx.selectedIds]) {
   const entries = [];
-  if (action.max_cards > 0 && ids.length) entries.push(["card_ids", ids]);
+  if (action.kind === "card_selection" && ids.length) entries.push(["card_ids", ids]);
   for (const [name, schema] of Object.entries(action.params_schema ?? {})) {
     const input = inputs.get(name);
     if (schema.type === "boolean") {
@@ -99,6 +97,7 @@ export function renderActions(container, actions, ctx) {
     const control = el("button", action.label);
     control.type = "submit";
     control.dataset.actionType = action.action_type;
+    control.dataset.style = action.style;
     // A form, so that Enter in an input sends the action.
     const form = el("form");
     form.noValidate = true;
@@ -170,10 +169,10 @@ export function renderPublicState(container, publicState) {
   direction.dataset.direction = back ? "-1" : "1";
   direction.title = back ? "Turns go backwards" : "Turns go forwards";
   items.push(direction);
-  for (const [name, value] of Object.entries(publicState.fields ?? {})) {
+  for (const { key, label, value } of publicState.fields) {
     if (value === null) continue;
-    const item = el("span", `${capitalised(name)}: ${value}`);
-    item.dataset.field = name;
+    const item = el("span", `${label}: ${value}`);
+    item.dataset.field = key;
     items.push(item);
   }
   container.replaceChildren(...items);
