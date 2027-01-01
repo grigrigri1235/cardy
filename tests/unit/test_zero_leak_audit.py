@@ -29,11 +29,9 @@ class Leak(NamedTuple):
 # An entry that no longer matches anything fails the audit, so delete it in the
 # same change that removes the leak.
 ALLOWLIST: dict[str, set[str]] = {
-    # #130 rewords the docstring that names a game and its module. Delete these
-    # two rules in that change; HOOK_NAMES stays until #141.
-    "contracts/config.py": {"game-name", "games-path", "legacy-symbol"},
     # #141 deletes the DEPRECATED constants, their exports and contracts/hooks.py.
     "contracts/__init__.py": {"legacy-symbol"},
+    "contracts/config.py": {"legacy-symbol"},
     "contracts/engine.py": {"legacy-symbol"},
     "contracts/hooks.py": {"game-name", "legacy-symbol"},
     "protocol/messages.py": {"legacy-symbol"},
