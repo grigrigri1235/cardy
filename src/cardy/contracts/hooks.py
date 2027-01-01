@@ -1,3 +1,4 @@
+# DEPRECATED — remove in S3-G1
 """Signatures of the rules hooks a game can plug into the engine.
 
 A game (for example President) supplies up to five hooks. The engine calls
