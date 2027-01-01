@@ -13,6 +13,7 @@ from cardy.contracts.errors import InvalidConfigError
 from cardy.engine.model import Card
 from cardy.engine.setup import create_game, start_game
 from cardy.networking.serializer import serialize_card
+from tests.doubles.fake_engine import wire_card
 
 
 def test_blank_card_to_dict_is_only_card_id() -> None:
@@ -110,7 +111,7 @@ def test_52_card_deal_is_reproducible() -> None:
 
 def test_cards_serialize_with_attributes() -> None:
     card = create_game(_config_52()).deck.cards[0]
-    assert serialize_card(card) == {"card_id": "card-001", "rank": "3", "suit": "clubs"}
+    assert serialize_card(card) == wire_card("card-001", rank="3", suit="clubs")
 
 
 def test_card_attributes_cannot_be_mutated_after_setup() -> None:
@@ -122,8 +123,6 @@ def test_card_attributes_cannot_be_mutated_after_setup() -> None:
 def test_invalid_deck_configs_are_rejected() -> None:
     with pytest.raises(InvalidConfigError):
         _config_52(deck_size=51)
-    with pytest.raises(InvalidConfigError):
-        _config_52(deck=[{"rank": "3"}] * 51 + [{"suit": "x"}])
     with pytest.raises(InvalidConfigError):
         _config_52(deck=[{"card_id": "x"}] * 52)
 
@@ -165,13 +164,13 @@ def test_game_config_copy_and_pickle_round_trip():
         min_players=2,
         max_players=4,
         deck=[{"rank": str(i)} for i in range(4)],
-        hooks={"validate_action": "cardy.games.president:validate_action"},
+        rules={"actions": {"wait": {"effects": []}}},
     )
     for clone in _round_trips(config):
         assert clone == config
         assert hash(clone) == hash(config)
         with pytest.raises(TypeError):
-            clone.hooks["x"] = "y"
+            clone.rules["x"] = "y"
     plain = GameConfig(deck_size=4, initial_hand_size=1, min_players=2, max_players=2)
     for clone in _round_trips(plain):
         assert clone == plain

@@ -340,6 +340,7 @@ def test_to_lobby_payload_matches_project_schema() -> None:
         "players": [],
         "min_players": 2,
         "max_players": 4,
+        "game_name": "cardy-lobby-test",
     }
 
     p1 = lobby.register_player("conn-1", "Alice")
@@ -354,6 +355,7 @@ def test_to_lobby_payload_matches_project_schema() -> None:
         ],
         "min_players": 2,
         "max_players": 4,
+        "game_name": "cardy-lobby-test",
     }
 
     lobby.remove_player(p1.player_id)
@@ -365,6 +367,7 @@ def test_to_lobby_payload_matches_project_schema() -> None:
         ],
         "min_players": 2,
         "max_players": 4,
+        "game_name": "cardy-lobby-test",
     }
 
 

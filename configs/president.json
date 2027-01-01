@@ -217,10 +217,71 @@
       "suit": "spades"
     }
   ],
-  "hooks": {
-    "validate_action": "cardy.games.president:validate_action",
-    "apply_action": "cardy.games.president:apply_action",
-    "next_turn": "cardy.games.president:next_turn",
-    "on_player_removed": "cardy.games.president:on_player_removed"
+  "card_display": {
+    "corner_template": "{rank}", "center_template": "{suit}",
+    "short_template": "{rank}{suit}", "label_template": "{rank} of {suit}",
+    "symbol_maps": {"suit": {"clubs": "♣", "diamonds": "♦", "hearts": "♥", "spades": "♠"}},
+    "accent_attr": "suit",
+    "accent_colors": {"hearts": "#99221e", "diamonds": "#99221e", "clubs": "#1e1915", "spades": "#1e1915"},
+    "badge_map": {"rank": {"2": "CLEAR"}}
+  },
+  "rules": {
+    "orderings": {"ranks": ["3","4","5","6","7","8","9","10","J","Q","K","A"]},
+    "vars": {"round_holder": null},
+    "turn": {"skip_tagged": "passed"},
+    "actions": {
+      "play": {
+        "label": "Play",
+        "min_cards": 1, "max_cards": 1,
+        "guards": [
+          {"check": "card.rank == '2' or in_ordering(card.rank, 'ranks')",
+           "error": "INVALID_CARD", "message": "This card has an unknown rank."},
+          {"check": "card.rank == '2' or top_card == null or order_index(card.rank, 'ranks') >= (order_index(top_card.rank, 'ranks') ?? 0)",
+           "error": "INVALID_CARD", "message": "This card ranks lower than the top card."}
+        ],
+        "effects": [
+          {"do": "move_cards"},
+          {"do": "set_var", "name": "round_holder", "value": "player_id"},
+          {"if": "card.rank == '2'", "then": [
+            {"do": "clear_pile", "pile": "table"},
+            {"do": "clear_all_player_tags", "tag": "passed"},
+            {"do": "repeat_turn"}
+          ]}
+        ]
+      },
+      "pass": {
+        "label": "Pass",
+        "counts_as_turn": false,
+        "guards": [{"check": "table_count > 0", "message": "Cannot pass on an empty table."}],
+        "effects": [
+          {"do": "add_player_tag", "player": "player_id", "tag": "passed"},
+          {"if": "count(without(players_without_tag('passed'), vars.round_holder)) == 0 or (vars.round_holder == null and count(players_without_tag('passed')) <= 1)",
+           "then": [
+            {"do": "set_turn", "player": "vars.round_holder ?? first(players_without_tag('passed')) ?? next_player_id(player_id)"},
+            {"do": "clear_pile", "pile": "table"},
+            {"do": "clear_all_player_tags", "tag": "passed"},
+            {"do": "set_var", "name": "round_holder", "value": null}
+          ]}
+        ]
+      }
+    },
+    "triggers": {"on_player_removed": [
+      {"if": "player_count >= 2", "then": [
+        {"if": "vars.round_holder == removed_player_id", "then": [
+          {"do": "set_var", "name": "round_holder", "value": null}]},
+        {"if": "count(without(players_without_tag('passed'), vars.round_holder)) == 0 or (vars.round_holder == null and count(players_without_tag('passed')) <= 1)",
+         "then": [
+          {"do": "set_turn", "player": "vars.round_holder ?? first(players_without_tag('passed')) ?? next_player_id(removed_player_id)"},
+          {"do": "clear_pile", "pile": "table"},
+          {"do": "clear_all_player_tags", "tag": "passed"},
+          {"do": "set_var", "name": "round_holder", "value": null}
+         ],
+         "else": [
+          {"if": "has_tag(active_player_id, 'passed')", "then": [
+            {"do": "set_turn", "player": "next_player_id(active_player_id, 'passed')"}]}
+         ]}
+      ]}
+    ]},
+    "public_state_view": {"round_holder": "player_name(vars.round_holder)"}
   }
 }

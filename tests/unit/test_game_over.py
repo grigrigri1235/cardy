@@ -220,7 +220,7 @@ def test_winning_play_broadcasts_game_over_and_cleanly_closes_server() -> None:
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
             # Winning move empties Alice's hand -> GAME_OVER triggered from server handler thread
-            c1.send_play_card("last-card")
+            c1.send_action("play", {"card_ids": ["last-card"]})
 
             go1 = _recv_until_type(c1, MessageType.GAME_OVER)
             go2 = _recv_until_type(c2, MessageType.GAME_OVER)
@@ -311,7 +311,7 @@ def test_reset_mode_resets_lobby_engine_and_connections_for_new_round() -> None:
             _recv_until_type(c2, MessageType.STATE_UPDATE)
             alice_card = s1["you"]["hand"][0]["card_id"]
 
-            c1.send_play_card(alice_card)
+            c1.send_action("play", {"card_ids": [alice_card]})
             go1 = _recv_until_type(c1, MessageType.GAME_OVER).payload
             go2 = _recv_until_type(c2, MessageType.GAME_OVER).payload
             assert go1["winner_username"] == "Alice"
@@ -350,7 +350,7 @@ def test_reset_mode_resets_lobby_engine_and_connections_for_new_round() -> None:
             _recv_until_type(c4, MessageType.STATE_UPDATE)
             carol_card = s3["you"]["hand"][0]["card_id"]
 
-            c3.send_play_card(carol_card)
+            c3.send_action("play", {"card_ids": [carol_card]})
             go3 = _recv_until_type(c3, MessageType.GAME_OVER).payload
             go4 = _recv_until_type(c4, MessageType.GAME_OVER).payload
             assert go3["winner_username"] == "Carol"
@@ -393,7 +393,7 @@ def test_keep_open_mode_leaves_session_open_until_explicit_close_or_reset() -> N
             _recv_until_type(c1, MessageType.STATE_UPDATE)
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
-            c1.send_play_card("a1")
+            c1.send_action("play", {"card_ids": ["a1"]})
             assert _recv_until_type(c1, MessageType.GAME_OVER).payload["winner_id"] == "player-1"
             assert _recv_until_type(c2, MessageType.GAME_OVER).payload["winner_id"] == "player-1"
 
@@ -632,7 +632,7 @@ def test_direct_disconnect_result_with_state_override_resolves_winner_username()
 
 
 def test_simultaneous_client_close_during_play_card_game_over_has_no_deadlock() -> None:
-    """Stress test: winning client closes right after PLAY_CARD while loser also closes."""
+    """Stress test: winning client closes right after a play while loser also closes."""
     hands = {
         "player-1": ["win-card"],
         "player-2": ["b1"],
@@ -659,7 +659,7 @@ def test_simultaneous_client_close_during_play_card_game_over_has_no_deadlock() 
             _recv_until_type(c2, MessageType.STATE_UPDATE)
             _recv_until_type(c3, MessageType.STATE_UPDATE)
 
-            c1.send_play_card("win-card")
+            c1.send_action("play", {"card_ids": ["win-card"]})
             # Immediately disconnect c2 concurrently with server's GAME_OVER shutdown
             c2.close()
 
@@ -745,7 +745,7 @@ def test_disconnect_induced_game_over_in_reset_mode_allows_new_round() -> None:
             c3.send_start_game()
             s3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             _recv_until_type(c4, MessageType.STATE_UPDATE)
-            c3.send_play_card(s3["you"]["hand"][0]["card_id"])
+            c3.send_action("play", {"card_ids": [s3["you"]["hand"][0]["card_id"]]})
             assert _recv_until_type(c3, MessageType.GAME_OVER).payload["winner_username"] == "Carol"
             assert _recv_until_type(c4, MessageType.GAME_OVER).payload["winner_username"] == "Carol"
             _wait_for_eof(c3)
@@ -779,7 +779,7 @@ def test_wait_for_shutdown_immediately_after_clients_receive_game_over_across_re
                 _recv_until_type(c1, MessageType.STATE_UPDATE)
                 _recv_until_type(c2, MessageType.STATE_UPDATE)
 
-                c1.send_play_card("win-card")
+                c1.send_action("play", {"card_ids": ["win-card"]})
                 go1 = _recv_until_type(c1, MessageType.GAME_OVER)
                 go2 = _recv_until_type(c2, MessageType.GAME_OVER)
                 assert go1.payload["winner_id"] == "player-1"
