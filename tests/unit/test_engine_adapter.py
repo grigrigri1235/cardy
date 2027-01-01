@@ -34,6 +34,7 @@ from cardy.contracts.errors import (
 from cardy.engine import rules, setup
 from cardy.engine.adapter import EngineAdapter, make_engine
 from cardy.engine.model import Card, GameState
+from cardy.interpreter.runtime import EffectRun, RuleInterpreter
 from tests.doubles.fake_engine_functions import FakeEngineFunctions
 
 ROUND_ONE = [("player-5", "Alice"), ("player-9", "Bob"), ("player-12", "Cara")]
@@ -69,7 +70,7 @@ def exploding_engine_functions(monkeypatch: pytest.MonkeyPatch) -> None:
     for module, name in (
         (setup, "create_game"),
         (setup, "start_game"),
-        (rules, "play_card"),
+        (rules, "handle_action"),
         (rules, "next_turn"),
         (rules, "check_end"),
         (rules, "remove_player"),
@@ -268,7 +269,7 @@ def test_failed_start_keeps_previous_state(fakes: FakeEngineFunctions) -> None:
 # --- handle_action -----------------------------------------------------------
 
 
-def test_game_action_play_with_one_card_calls_play_card(
+def test_game_action_play_with_one_card_calls_handle_action(
     fakes: FakeEngineFunctions,
 ) -> None:
     engine = make_engine(_config())
@@ -279,7 +280,7 @@ def test_game_action_play_with_one_card_calls_play_card(
         GameAction(player_id, ACTION_PLAY, {"card_ids": [card_id]})
     )
 
-    assert fakes.calls[-1] == ("play_card", started, player_id, card_id)
+    assert fakes.calls[-1] == ("handle_action", started, player_id, card_id)
     assert engine.get_state() is result.state
 
 
@@ -305,7 +306,7 @@ def test_game_action_unsupported_raises_invalid_action_and_keeps_state(
     assert len(fakes.calls) == calls_before
 
 
-def test_handle_action_passes_action_to_play_card_and_stores_new_state(
+def test_handle_action_passes_action_to_handle_action_and_stores_new_state(
     fakes: FakeEngineFunctions,
 ) -> None:
     engine = make_engine(_config())
@@ -314,7 +315,7 @@ def test_handle_action_passes_action_to_play_card_and_stores_new_state(
 
     result = engine.handle_action(PlayCardAction(player_id, card_id))
 
-    assert fakes.calls[-1] == ("play_card", started, player_id, card_id)
+    assert fakes.calls[-1] == ("handle_action", started, player_id, card_id)
     assert isinstance(result, EngineResult)
     assert result.game_over is False
     assert result.winner_id is None
@@ -348,12 +349,12 @@ def test_handle_action_reports_draw_with_end_reason_and_no_winner(
     engine = make_engine(_config(max_turns=1))
     started = engine.start_game(ROUND_ONE)
 
-    def _draw(state: GameState, _player_id: str, _card_id: str) -> GameState:
+    def _draw(state: GameState, *_args: Any) -> GameState:
         return replace(
             state, phase=GamePhase.FINISHED, end_reason="max_turns", active_player_id=None
         )
 
-    monkeypatch.setattr(rules, "play_card", _draw)
+    monkeypatch.setattr(rules, "handle_action", _draw)
     result = engine.handle_action(PlayCardAction(*_active_card(started)))
 
     assert result.game_over is True
@@ -457,6 +458,38 @@ def test_remove_unknown_player_after_start_raises_and_keeps_state(
 
 
 # --- CLI factory spec ----------------------------------------------------------
+
+
+def test_remove_player_draws_from_the_rng_of_this_game(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule_set = {
+        "actions": {"wait": {"effects": []}},
+        "triggers": {"on_player_removed": [{"do": "advance_turn"}]},
+    }
+    seen: list[object] = []
+    real_run = RuleInterpreter.run
+
+    def _run(self: RuleInterpreter, *args: Any, **kwargs: Any) -> EffectRun:
+        seen.append(kwargs["rng"].getstate())
+        result = real_run(self, *args, **kwargs)
+        result.rng.random()
+        return result
+
+    monkeypatch.setattr(RuleInterpreter, "run", _run)
+
+    def _two_removals() -> list[object]:
+        engine = make_engine(_config(rules=rule_set, shuffle_seed=7))
+        engine.start_game([*ROUND_ONE, *ROUND_TWO[:1]])
+        seen.clear()
+        engine.remove_player("player-5")
+        engine.remove_player("player-9")
+        return list(seen)
+
+    first, second = _two_removals(), _two_removals()
+
+    assert first == second
+    assert len(first) == 2 and first[0] != first[1]
 
 
 def test_engine_factory_spec_resolves_to_make_engine() -> None:

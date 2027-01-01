@@ -11,10 +11,12 @@ from cardy.contracts.engine import (
     ACTION_PASS,
     ACTION_PLAY,
     CUSTOM_STATE_PASSED_PLAYERS,
+    AvailableAction,
     EngineResult,
     GameAction,
     GamePhase,
     LastAction,
+    PendingChoice,
     PlayCardAction,
     freeze_custom_state,
 )
@@ -35,6 +37,23 @@ class FakeCard:
 
     def to_dict(self) -> dict[str, Any]:
         return {"card_id": self.card_id, **self.attributes}
+
+
+def wire_card(card_id: str, **attributes: Any) -> dict[str, Any]:
+    """The ``STATE_UPDATE`` form of a card when there is no ``card_display``."""
+    text = " ".join(str(v) for v in attributes.values()) or card_id
+    return {
+        "card_id": card_id,
+        "attributes": attributes,
+        "display": {
+            "corner_label": str(next(iter(attributes.values()), card_id)),
+            "center_symbol": "",
+            "short_label": text,
+            "label": text,
+            "accent_hex": "#1e1915",
+            "badge_pills": [],
+        },
+    }
 
 
 class FakeHand:
@@ -64,6 +83,7 @@ class FakePlayer:
     player_id: str
     username: str
     hand: FakeHand
+    tags: tuple[str, ...] = ()
 
 
 class FakeTable:
@@ -97,6 +117,15 @@ class FakeGameState:
     custom_state: Mapping[str, Any] = field(
         default_factory=lambda: freeze_custom_state({CUSTOM_STATE_PASSED_PLAYERS: ()})
     )
+    public_state: Mapping[str, Any] = field(
+        default_factory=lambda: freeze_custom_state(
+            {"draw_pile_count": None, "turn_direction": 1, "fields": {}}
+        )
+    )
+    available_actions: tuple[AvailableAction, ...] = ()
+    pending_choice: PendingChoice | None = None
+    card_display: Mapping[str, Any] | None = None
+    game_name: str = "cardy"
 
 
 class FakeGameEngine:
@@ -109,7 +138,9 @@ class FakeGameEngine:
         hands: Mapping[str, Sequence[str]] | None = None,
         cards_per_player: int | None = None,
         card_attributes: Mapping[str, Mapping[str, Any]] | None = None,
+        card_display: Mapping[str, Any] | None = None,
     ) -> None:
+        self._card_display = card_display
         self._card_attributes = {
             cid: dict(attrs) for cid, attrs in (card_attributes or {}).items()
         }
@@ -153,6 +184,8 @@ class FakeGameEngine:
             active_player_id=self._active_player_id,
             winner_id=self._winner_id,
             last_action=self._last_action,
+            available_actions=self._available_actions(),
+            card_display=self._card_display,
             custom_state=freeze_custom_state(
                 {
                     CUSTOM_STATE_PASSED_PLAYERS: tuple(
@@ -161,6 +194,18 @@ class FakeGameEngine:
                 }
             ),
         )
+
+    def _available_actions(self) -> tuple[AvailableAction, ...]:
+        for player in self._players:
+            if player.player_id == self._active_player_id:
+                ids = tuple(card.card_id for card in player.hand.cards)
+                play = (
+                    (AvailableAction(ACTION_PLAY, "Play", ids, 1, len(ids)),)
+                    if ids
+                    else ()
+                )
+                return (*play, AvailableAction(ACTION_PASS, "Pass"))
+        return ()
 
     def start_game(self, players: Sequence[tuple[str, str]]) -> FakeGameState:
         if self._phase != GamePhase.LOBBY:
@@ -362,4 +407,5 @@ __all__ = [
     "FakeHand",
     "FakePlayer",
     "FakeTable",
+    "wire_card",
 ]
