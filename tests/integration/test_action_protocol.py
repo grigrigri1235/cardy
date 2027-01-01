@@ -190,7 +190,7 @@ def test_all_clients_receive_identical_last_action() -> None:
             "username": "Alice",
             "action_type": "play",
             "cards": [wire_card("a1"), wire_card("a2")],
-            "summary": "",
+            "summary": "played",
             "details": {},
         }
         for st in states:
@@ -203,7 +203,7 @@ def test_all_clients_receive_identical_last_action() -> None:
             "username": "Bob",
             "action_type": "pass",
             "cards": [],
-            "summary": "",
+            "summary": "passed",
             "details": {},
         }
         for st in states:

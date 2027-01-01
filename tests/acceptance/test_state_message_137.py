@@ -177,14 +177,21 @@ def test_card_counts_are_null_only_for_simple_actions(
     assert wire["params_schema"] is None
 
 
-def test_open_choice_makes_the_chooser_the_holder() -> None:
+def test_open_choice_leaves_no_actions_and_names_the_chooser() -> None:
     answer = _action(action_type="choose", label="Choose", playable_card_ids=(), min_cards=0,
                      max_cards=0, params_schema={})
     state = make_state(available_actions=(answer,), pending_choice=_choice("player-2"))
-    assert [a["action_type"] for a in payload_for(state, "player-2")["you"]["available_actions"]] == [
-        "choose"
+    chooser = payload_for(state, "player-2")
+    other = payload_for(state, "player-1")
+    assert chooser["you"]["available_actions"] == []
+    assert other["you"]["available_actions"] == []
+    assert chooser["pending_choice"]["player_id"] == "player-2"
+    assert other["pending_choice"]["player_id"] == "player-2"
+    assert chooser["pending_choice"]["options"] == [
+        {"value": "HIDVALUEZ", "label": "HIDLABELZ", "accent_hex": "#aabbcc"},
+        {"value": "b", "label": "B", "accent_hex": None},
     ]
-    assert payload_for(state, "player-1")["you"]["available_actions"] == []
+    assert other["pending_choice"]["options"] == []
 
 
 def test_finished_state_has_no_available_actions() -> None:

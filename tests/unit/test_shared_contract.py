@@ -101,18 +101,23 @@ def test_values_survive_copy_and_pickle(clone) -> None:
 
 
 # The fake publishes play and pass for its active player (requirements 4.3).
-FAKE_ACTIONS = (
-    AvailableAction("play", "Play", ("c-0-0", "c-0-1", "c-0-2"), 1, 3),
-    AvailableAction("pass", "Pass"),
-)
+def _fake_actions():
+    return (
+        AvailableAction(
+            "play", "Play Card", ("c-0-0", "c-0-1", "c-0-2"), 1, 3,
+            kind="card_selection", style="primary",
+        ),
+        AvailableAction("pass", "Pass"),
+    )
 
 
 @pytest.mark.parametrize(
-    "state,actions",
-    [(make_state(), ()), (_fake_state(), FAKE_ACTIONS)],
+    "build_state,build_actions",
+    [(make_state, tuple), (_fake_state, _fake_actions)],
     ids=["real", "fake"],
 )
-def test_state_defaults_satisfy_protocols(state, actions) -> None:
+def test_state_defaults_satisfy_protocols(build_state, build_actions) -> None:
+    state, actions = build_state(), build_actions()
     assert isinstance(state, GameStateProtocol)
     assert dict(state.public_state) == PUBLIC_STATE
     with pytest.raises(TypeError):

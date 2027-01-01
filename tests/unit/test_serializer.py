@@ -195,9 +195,9 @@ def test_pending_choice_options_are_hidden_from_observers() -> None:
         "options": [{"value": "v", "label": "Value", "accent_hex": None}],
     }
     assert observer["pending_choice"] == {**chooser["pending_choice"], "options": []}
-    # The chooser is the holder, so the active player gets no actions.
+    # While a choice is open, nobody gets actions.
     assert observer["you"]["available_actions"] == []
-    assert chooser["you"]["available_actions"] != []
+    assert chooser["you"]["available_actions"] == []
 
 
 def test_draw_pile_zone_appears_only_with_a_count() -> None:
