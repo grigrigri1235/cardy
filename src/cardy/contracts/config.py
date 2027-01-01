@@ -47,11 +47,20 @@ _KNOWN_FIELDS = frozenset(
         "deck",
         "hooks",
         "rules",
+        "card_display",
     )
 )
 
 
 _GROUP_KEYS = ("attributes", "for_each", "copies")
+
+_TEMPLATE_KEYS = ("corner_template", "center_template", "short_template", "label_template")
+_MAP_KEYS = ("display_maps", "center_maps", "symbol_maps", "badge_map")
+_CARD_DISPLAY_KEYS = frozenset(
+    (*_TEMPLATE_KEYS, *_MAP_KEYS, "accent_attr", "accent_colors")
+)
+_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 def _validate_positive_int(value: Any, field_name: str) -> int:
@@ -208,6 +217,91 @@ def _normalize_object(value: Any, field_name: str) -> Mapping[str, Any] | None:
     return freeze_custom_state(value)
 
 
+def _check_text(where: str, value: Any) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidConfigError(f"{where} must be a non-empty string, got {value!r}.")
+
+
+def _check_mapping(where: str, value: Any) -> None:
+    if not isinstance(value, Mapping):
+        raise InvalidConfigError(f"{where} must be an object, got {type(value).__name__}.")
+    if any(not isinstance(key, str) or not key.strip() for key in value):
+        raise InvalidConfigError(f"{where} has an empty or non-text name.")
+
+
+def _check_attribute_exists(where: str, name: str, attributes: frozenset[str]) -> None:
+    if name not in attributes:
+        raise InvalidConfigError(
+            f"{where} names the attribute {name!r}, which no card in 'deck' has."
+        )
+
+
+def _check_card_display(
+    display: Mapping[str, Any], deck: tuple[Mapping[str, str], ...] | None
+) -> None:
+    unknown = sorted(str(key) for key in display if key not in _CARD_DISPLAY_KEYS)
+    if unknown:
+        raise InvalidConfigError(f"card_display has unknown key(s): {', '.join(unknown)}.")
+    attributes = frozenset(name for card in deck or () for name in card)
+
+    for key in _TEMPLATE_KEYS:
+        if key not in display:
+            continue
+        where = f"card_display.{key}"
+        template = display[key]
+        _check_text(where, template)
+        rest = _PLACEHOLDER_RE.sub("", template)
+        if "{" in rest or "}" in rest:
+            raise InvalidConfigError(
+                f"{where} has a stray '{{' or '}}' outside a '{{name}}' placeholder: "
+                f"{template!r}."
+            )
+        for name in _PLACEHOLDER_RE.findall(template):
+            _check_attribute_exists(where, name, attributes)
+
+    for key in _MAP_KEYS:
+        if key not in display:
+            continue
+        where = f"card_display.{key}"
+        _check_mapping(where, display[key])
+        for name, values in display[key].items():
+            _check_attribute_exists(where, name, attributes)
+            _check_mapping(f"{where}.{name}", values)
+            for value, text in values.items():
+                entry = f"{where}.{name}.{value}"
+                if key == "badge_map" and isinstance(text, tuple):
+                    if not text:
+                        raise InvalidConfigError(f"{entry} must not be an empty list.")
+                    for item in text:
+                        _check_text(entry, item)
+                else:
+                    _check_text(entry, text)
+
+    if "accent_attr" in display:
+        _check_text("card_display.accent_attr", display["accent_attr"])
+        _check_attribute_exists(
+            "card_display.accent_attr", display["accent_attr"], attributes
+        )
+
+    if "accent_colors" in display:
+        colors = display["accent_colors"]
+        _check_mapping("card_display.accent_colors", colors)
+        for value, color in colors.items():
+            if not isinstance(color, str) or not _HEX_COLOR_RE.fullmatch(color):
+                raise InvalidConfigError(
+                    f"card_display.accent_colors.{value} must be a '#rrggbb' color, "
+                    f"got {color!r}."
+                )
+
+    has_attr = "accent_attr" in display
+    has_colors = "accent_colors" in display
+    only_default = has_colors and set(display["accent_colors"]) == {"default"}
+    if has_attr != has_colors and not only_default:
+        raise InvalidConfigError(
+            "card_display.accent_attr and card_display.accent_colors must be given together."
+        )
+
+
 def _thaw(value: Any) -> Any:
     """Return plain dicts and lists for a deep-frozen JSON value."""
     if isinstance(value, Mapping):
@@ -249,6 +343,7 @@ class GameConfig:
     ``HOOK_NAMES`` to a ``"module.path:callable"`` string.
     Only the string syntax is checked here. ``rules`` is an optional object
     that is only frozen here; the rule interpreter validates its content.
+    ``card_display`` optionally says how cards look; it is checked here.
     """
 
     deck_size: int
@@ -262,6 +357,7 @@ class GameConfig:
     deck: tuple[Mapping[str, str], ...] | None = field(default=None, hash=False)
     hooks: Mapping[str, str] | None = field(default=None, hash=False)
     rules: Mapping[str, Any] | None = field(default=None, hash=False)
+    card_display: Mapping[str, Any] | None = field(default=None, hash=False)
 
     def __reduce__(self) -> tuple[Any, ...]:
         # mappingproxy cannot be pickled or deep-copied; rebuild from plain containers.
@@ -271,6 +367,7 @@ class GameConfig:
         if self.hooks is not None:
             values["hooks"] = dict(self.hooks)
         values["rules"] = _thaw(self.rules)
+        values["card_display"] = _thaw(self.card_display)
         return (_rebuild_config, (values,))
 
     def __post_init__(self) -> None:
@@ -326,6 +423,11 @@ class GameConfig:
         object.__setattr__(self, "deck", _normalize_deck(self.deck, self.deck_size))
         object.__setattr__(self, "hooks", _normalize_hooks(self.hooks))
         object.__setattr__(self, "rules", _normalize_object(self.rules, "rules"))
+        object.__setattr__(
+            self, "card_display", _normalize_object(self.card_display, "card_display")
+        )
+        if self.card_display is not None:
+            _check_card_display(self.card_display, self.deck)
 
     @classmethod
     def from_dict(cls, data: Any) -> GameConfig:
@@ -360,6 +462,7 @@ class GameConfig:
             deck=data.get("deck"),
             hooks=data.get("hooks"),
             rules=data.get("rules"),
+            card_display=data.get("card_display"),
         )
 
     @classmethod
@@ -404,6 +507,8 @@ class GameConfig:
             data["hooks"] = dict(self.hooks)
         if self.rules is not None:
             data["rules"] = _thaw(self.rules)
+        if self.card_display is not None:
+            data["card_display"] = _thaw(self.card_display)
         return data
 
 
