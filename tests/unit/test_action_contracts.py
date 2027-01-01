@@ -1,4 +1,4 @@
-"""Unit tests for GameAction, LastAction and custom_state contracts."""
+"""Unit tests for GameAction, LastAction and freezing contracts."""
 
 from __future__ import annotations
 
@@ -10,26 +10,16 @@ import pytest
 import cardy.contracts as contracts
 import cardy.protocol as protocol
 from cardy.contracts.engine import (
-    ACTION_PASS,
-    ACTION_PLAY,
-    CUSTOM_STATE_PASSED_PLAYERS,
     GameAction,
     GameStateProtocol,
     LastAction,
-    PlayCardAction,
 )
 from cardy.engine.setup import create_game
 from tests.doubles.fake_engine import FakeGameEngine
 
 
-def test_constants() -> None:
-    assert ACTION_PLAY == "play"
-    assert ACTION_PASS == "pass"
-    assert CUSTOM_STATE_PASSED_PLAYERS == "passed_player_ids"
-
-
 def test_game_action_is_frozen_with_fields() -> None:
-    action = GameAction("p1", ACTION_PLAY, {"card_ids": ["card-001"]})
+    action = GameAction("p1", "play", {"card_ids": ["card-001"]})
     assert action.player_id == "p1"
     assert action.action_type == "play"
     assert action.payload == {"card_ids": ("card-001",)}
@@ -40,7 +30,7 @@ def test_game_action_is_frozen_with_fields() -> None:
 def test_game_action_payload_is_deep_frozen_copy() -> None:
     ids = ["a", "b"]
     raw = {"card_ids": ids, "meta": {"k": [1, 2]}}
-    action = GameAction("p1", ACTION_PLAY, raw)
+    action = GameAction("p1", "play", raw)
     raw["card_ids"] = []
     ids.append("c")
     assert action.payload["card_ids"] == ("a", "b")
@@ -54,38 +44,25 @@ def test_game_action_payload_is_deep_frozen_copy() -> None:
 
 
 def test_game_action_pass_has_empty_payload() -> None:
-    assert GameAction("p1", ACTION_PASS, {}).payload == {}
+    assert GameAction("p1", "pass", {}).payload == {}
 
 
 def test_last_action_is_frozen_and_cards_default_empty() -> None:
-    last = LastAction("p1", "Ann", ACTION_PASS)
+    last = LastAction("p1", "Ann", "pass")
     assert last.cards == ()
     assert (last.player_id, last.username, last.action_type) == ("p1", "Ann", "pass")
     with pytest.raises(dataclasses.FrozenInstanceError):
         last.username = "Bob"  # type: ignore[misc]
 
 
-def test_custom_state_read_only_mapping_example() -> None:
-    custom = MappingProxyType({CUSTOM_STATE_PASSED_PLAYERS: ("p2",)})
-    with pytest.raises(TypeError):
-        custom["x"] = 1  # type: ignore[index]
-
-
-def test_play_card_action_unchanged() -> None:
-    assert PlayCardAction("p1", "card-001").card_id == "card-001"
-
-
 def test_new_names_exported() -> None:
     for name in (
         "GameAction",
         "LastAction",
-        "ACTION_PLAY",
-        "ACTION_PASS",
-        "CUSTOM_STATE_PASSED_PLAYERS",
     ):
         assert name in contracts.__all__
         assert hasattr(contracts, name)
-    for name in ("STATE_FIELD_LAST_ACTION", "PLAYER_FIELD_HAS_PASSED"):
+    for name in ("STATE_FIELD_LAST_ACTION",):
         assert name in protocol.__all__
         assert hasattr(protocol, name)
 
@@ -106,10 +83,10 @@ def test_real_game_state_still_satisfies_state_protocol() -> None:
 
 
 def test_freeze_custom_state_is_read_only_deep_copy() -> None:
-    raw = {CUSTOM_STATE_PASSED_PLAYERS: ["p2"], "nested": {"a": [1]}}
+    raw = {"ids": ["p2"], "nested": {"a": [1]}}
     frozen = contracts.freeze_custom_state(raw)
-    raw[CUSTOM_STATE_PASSED_PLAYERS].append("p3")
-    assert frozen[CUSTOM_STATE_PASSED_PLAYERS] == ("p2",)
+    raw["ids"].append("p3")
+    assert frozen["ids"] == ("p2",)
     assert frozen["nested"]["a"] == (1,)
     assert isinstance(frozen["nested"], MappingProxyType)
     with pytest.raises(TypeError):

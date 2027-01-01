@@ -1,23 +1,23 @@
-"""President rules as hooks (#77, #78), driven through ``rules.handle_action``."""
+"""President JSON rules (#77, #78), driven through ``rules.handle_action``."""
 
 from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from cardy.contracts import GameAction, GamePhase
+from cardy.contracts.config import GameConfig
 from cardy.contracts.errors import InvalidActionError, InvalidCardError, OutOfTurnError
 from cardy.engine import rules
-from cardy.engine.hooks import HookSet
 from cardy.engine.model import Card, make_state
-from cardy.games import president
+from cardy.interpreter.runtime import RuleInterpreter
 
-HOOKS = HookSet(
-    validate_action=president.validate_action,
-    apply_action=president.apply_action,
-    next_turn=president.next_turn,
-    check_end=president.check_end,
-    on_player_removed=president.on_player_removed,
+CONFIG = GameConfig.from_json_file(
+    Path(__file__).resolve().parents[2] / "configs" / "president.json"
 )
+INTERPRETER = RuleInterpreter(CONFIG)
 
 
 def card(card_id: str, rank: str, suit: str = "spades") -> Card:
@@ -29,7 +29,7 @@ def play(player_id: str, *card_ids: str) -> GameAction:
 
 
 def act(state, action):
-    return rules.handle_action(state, action, HOOKS)
+    return rules.handle_action(state, action, INTERPRETER)
 
 
 def two_players(table=(), **kw):
@@ -47,9 +47,21 @@ def two_players(table=(), **kw):
 
 
 def test_rank_order_is_3_to_ace() -> None:
-    assert president.RANKS == ("3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
-    assert president.rank_value(card("x", "10")) < president.rank_value(card("y", "J"))
-    assert president.rank_value(card("x", "3")) < president.rank_value(card("y", "A"))
+    assert list(CONFIG.rules["orderings"]["ranks"]) == [
+        "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A",
+    ]
+    for low, high in (("10", "J"), ("3", "A")):
+        up = make_state(
+            players=[("p1", "A", [card("a", high), card("x", "5")]), ("p2", "B", [card("b", "5")])],
+            table=[card("t", low)],
+        )
+        assert act(up, play("p1", "a")).table.top_card.card_id == "a"
+        down = make_state(
+            players=[("p1", "A", [card("a", low), card("x", "5")]), ("p2", "B", [card("b", "5")])],
+            table=[card("t", high)],
+        )
+        with pytest.raises(InvalidCardError):
+            act(down, play("p1", "a"))
 
 
 def test_any_card_allowed_on_empty_table() -> None:
@@ -57,7 +69,7 @@ def test_any_card_allowed_on_empty_table() -> None:
     assert new.table.top_card.card_id == "a1"
     assert new.active_player_id == "p2"
     assert new.turn_number == 1
-    assert new.custom_state["last_play_player_id"] == "p1"
+    assert new.vars["round_holder"] == "p1"
 
 
 def test_higher_rank_is_allowed() -> None:
@@ -157,7 +169,16 @@ def four_players():
 
 
 def passed(state):
-    return tuple(state.custom_state.get("passed_player_ids", ()))
+    return tuple(p.player_id for p in state.players if "passed" in p.tags)
+
+
+def tagged(state, passed_ids, holder):
+    """*state* with *passed_ids* tagged ``passed`` and *holder* as round holder."""
+    players = tuple(
+        replace(p, tags=("passed",)) if p.player_id in passed_ids else p
+        for p in state.players
+    )
+    return replace(state, players=players, vars={"round_holder": holder})
 
 
 def test_pass_on_empty_table_is_rejected() -> None:
@@ -184,7 +205,7 @@ def test_two_players_pass_resets_and_holder_leads() -> None:
     new = act(state, passing("p2"))
     assert new.table.cards == ()
     assert passed(new) == ()
-    assert new.custom_state["last_play_player_id"] is None
+    assert new.vars["round_holder"] is None
     assert new.active_player_id == "p1"
     assert new.turn_number == 1
 
@@ -221,7 +242,7 @@ def test_three_players_reset_when_all_others_pass() -> None:
     state = act(state, passing("p3"))
     assert state.table.cards == ()
     assert passed(state) == ()
-    assert state.custom_state["last_play_player_id"] is None
+    assert state.vars["round_holder"] is None
     assert state.active_player_id == "p1"
     # new sub-round: p2 may play again and any card is legal
     state = act(state, play("p1", "a3"))
@@ -276,9 +297,8 @@ def test_reset_rule_when_holder_left_and_one_player_waits() -> None:
     state = make_state(
         players=[("p2", "B", [card("b1", "5")]), ("p3", "C", [card("c1", "5")])],
         table=[card("t", "7")],
-        custom_state={"passed_player_ids": ("p2",), "last_play_player_id": None},
     )
-    new = president._reset_if_needed(state, "p2")
+    new = act(tagged(state, (), None), passing("p2"))
     assert new.active_player_id == "p3"
     assert new.table.cards == ()
 
@@ -287,9 +307,9 @@ def test_reset_rule_everyone_passed_without_holder_uses_next_seat() -> None:
     state = make_state(
         players=[("p1", "A", [card("a", "5")]), ("p2", "B", [card("b", "5")]), ("p3", "C", [card("c", "5")])],
         table=[card("t", "7")],
-        custom_state={"passed_player_ids": ("p1", "p2", "p3"), "last_play_player_id": None},
+        active_player_id="p2",
     )
-    new = president._reset_if_needed(state, "p2")
+    new = act(tagged(state, ("p1", "p3"), None), passing("p2"))
     assert new.active_player_id == "p3"
 
 
@@ -297,16 +317,12 @@ def test_reset_rule_everyone_passed_without_holder_uses_next_seat() -> None:
 
 
 def remove(state, player_id):
-    return rules.remove_player_with_hooks(state, player_id, HOOKS)
+    return rules.remove_player(state, player_id, INTERPRETER)
 
 
 def sub_round(players, table, passed_ids=(), holder=None, active=None):
-    return make_state(
-        players=players,
-        table=table,
-        active_player_id=active,
-        custom_state={"passed_player_ids": tuple(passed_ids), "last_play_player_id": holder},
-    )
+    state = make_state(players=players, table=table, active_player_id=active)
+    return tagged(state, passed_ids, holder)
 
 
 def hand3(prefix):
@@ -368,7 +384,7 @@ def test_holder_disconnects_others_still_open_clears_holder_keeps_table() -> Non
         active="p2",
     )
     new = remove(state, "p1")
-    assert new.custom_state["last_play_player_id"] is None
+    assert new.vars["round_holder"] is None
     assert new.table.top_card.card_id == "t"
     assert new.active_player_id == "p2"
     assert new.phase is GamePhase.PLAYING
@@ -390,7 +406,7 @@ def test_holder_disconnects_one_non_passed_player_left_leads_new_sub_round() -> 
     new = remove(state, "p1")
     assert new.table.cards == ()
     assert passed(new) == ()
-    assert new.custom_state["last_play_player_id"] is None
+    assert new.vars["round_holder"] is None
     assert new.active_player_id == "p4"
 
 
@@ -422,7 +438,7 @@ def test_non_holder_disconnect_leaves_only_holder_open_resets_to_holder() -> Non
     assert new.table.cards == ()
     assert passed(new) == ()
     assert new.active_player_id == "p1"
-    assert new.custom_state["last_play_player_id"] is None
+    assert new.vars["round_holder"] is None
 
 
 def test_disconnect_down_to_one_player_ends_game() -> None:
@@ -512,7 +528,7 @@ def test_two_clears_table_and_same_player_keeps_the_turn() -> None:
     assert [c.card_id for c in state.players[0].hand.cards] == ["a1"]
 
 
-def test_two_resets_passed_players_in_custom_state() -> None:
+def test_two_resets_passed_players() -> None:
     state = make_state(
         players=[
             ("p1", "A", [card("a1", "5"), card("a2", "2"), card("a3", "4")]),
@@ -594,13 +610,29 @@ def test_two_as_final_card_wins_at_once_even_over_ace() -> None:
 def test_two_as_final_card_wins_when_it_clears_the_table_too() -> None:
     state = make_state(
         players=[("p1", "A", [card("a2", "2")]), ("p2", "B", hand3("b")), ("p3", "C", hand3("c"))],
-        custom_state={"passed_player_ids": ("p3",), "last_play_player_id": None},
     )
-    new = act(state, play("p1", "a2"))
+    new = act(tagged(state, ("p3",), None), play("p1", "a2"))
     assert new.winner_id == "p1"
     assert new.end_reason == "empty_hand"
     assert new.table.cards == ()
     assert new.turn_number == 1
+
+
+# --- #135: public state -----------------------------------------------------------
+
+
+def test_public_round_holder_is_the_username_until_a_reset() -> None:
+    state = act(three_players(), play("p1", "a1"))
+    assert state.public_state["fields"]["round_holder"] == "A"
+    state = act(state, passing("p2"))
+    assert state.public_state["fields"]["round_holder"] == "A"
+    state = act(state, passing("p3"))
+    assert state.public_state["fields"]["round_holder"] is None
+
+
+def test_public_draw_pile_count_is_none() -> None:
+    state = act(two_players(), play("p1", "a1"))
+    assert state.public_state["draw_pile_count"] is None
 
 
 # --- #85: special card 2 scenarios -----------------------------------------------
