@@ -28,6 +28,7 @@ from cardy.protocol.messages import (
 
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _DEFAULT_ACCENT = "#1e1915"
+_KIND_CARD_SELECTION = "card_selection"
 
 
 def _ensure_json_serializable(payload: dict[str, Any]) -> dict[str, Any]:
@@ -75,12 +76,8 @@ def _card_display(
         return _render(card_display.get(key), attributes, maps)
 
     values = [str(value) for value in attributes.values()]
+    plain = " ".join(values) or card_id
     corner = render("corner_template", display_maps) or (values or [""])[0] or card_id
-    short = (
-        render("short_template", symbol_maps, display_maps)
-        or " ".join(values)
-        or card_id
-    )
 
     accent_colors = card_display.get("accent_colors", {})
     accent_attr = card_display.get("accent_attr")
@@ -96,11 +93,9 @@ def _card_display(
 
     return {
         "corner_label": corner,
-        "center_symbol": render(
-            "center_template", center_maps, symbol_maps, display_maps
-        ),
-        "short_label": short,
-        "label": render("label_template", display_maps) or short,
+        "center_symbol": render("center_template", center_maps, display_maps),
+        "short_label": render("short_template", symbol_maps) or plain,
+        "label": render("label_template") or plain,
         "accent_hex": accent,
         "badge_pills": badges,
     }
@@ -133,8 +128,8 @@ def serialize_last_action(
             "player_id": last_action.player_id,
             "username": last_action.username,
             "action_type": last_action.action_type,
-            "cards": [serialize_card(c, card_display) for c in last_action.cards],
             "summary": last_action.summary,
+            "cards": [serialize_card(c, card_display) for c in last_action.cards],
             "details": thaw(last_action.details),
         }
     )
@@ -143,25 +138,52 @@ def serialize_last_action(
 def _available_actions(
     state: GameStateProtocol, viewer_player_id: str
 ) -> list[dict[str, Any]]:
-    """The holder's actions; nobody else may see them."""
-    holder_id = (
-        state.pending_choice.player_id
-        if state.pending_choice is not None
-        else state.active_player_id
-    )
-    if state.phase != GamePhase.PLAYING or viewer_player_id != holder_id:
+    """The active player's actions; ``[]`` for others and during a choice.
+
+    A ``simple`` action takes no cards, so its card counts are ``null``.
+    """
+    if (
+        state.phase != GamePhase.PLAYING
+        or state.pending_choice is not None
+        or viewer_player_id != state.active_player_id
+    ):
         return []
-    return [
-        {
-            "action_type": action.action_type,
-            "label": action.label,
-            "playable_card_ids": list(action.playable_card_ids),
-            "min_cards": action.min_cards,
-            "max_cards": action.max_cards,
-            "params_schema": thaw(action.params_schema),
-        }
-        for action in state.available_actions
-    ]
+    actions: list[dict[str, Any]] = []
+    for action in state.available_actions:
+        takes_cards = action.kind == _KIND_CARD_SELECTION
+        actions.append(
+            {
+                "action_type": action.action_type,
+                "kind": action.kind,
+                "label": action.label,
+                "style": action.style,
+                "min_cards": action.min_cards if takes_cards else None,
+                "max_cards": action.max_cards if takes_cards else None,
+                "playable_card_ids": list(action.playable_card_ids),
+                "params_schema": thaw(action.params_schema) or None,
+                "choice_id": None,
+                "options": [],
+            }
+        )
+    return actions
+
+
+def _zone(
+    zone_id: str,
+    label: str,
+    layout: str,
+    count: int,
+    top_card: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """One pile. Its ``cards`` stay empty: table cards are sent in ``table``."""
+    return {
+        "zone_id": zone_id,
+        "label": label,
+        "layout": layout,
+        "count": count,
+        "top_card": top_card,
+        "cards": [],
+    }
 
 
 def _pending_choice(
@@ -222,13 +244,18 @@ def serialize_state_for_player(
 
     public_state = state.public_state
     draw_pile_count = public_state["draw_pile_count"]
-    zones: dict[str, Any] = {"table_pile": {"layout": "stack", **table}}
+    zones = [_zone("table_pile", "Table Pile", "stack", len(table_cards), top_card)]
     if draw_pile_count is not None:
-        zones["draw_pile"] = {"layout": "facedown", "count": draw_pile_count}
+        draw_pile = _zone(
+            "draw_pile", "Draw Pile", "facedown", draw_pile_count, None
+        )
+        zones.insert(0, draw_pile)
 
     payload: dict[str, Any] = {
         "phase": phase_value,
         "game_name": state.game_name,
+        "active_player_id": state.active_player_id,
+        "winner_id": state.winner_id,
         "you": {
             "player_id": viewer.player_id,
             "username": viewer.username,
@@ -245,8 +272,6 @@ def serialize_state_for_player(
             }
             for player in state.players
         ],
-        "active_player_id": state.active_player_id,
-        "winner_id": state.winner_id,
         "table": table,
         STATE_FIELD_ZONES: zones,
         STATE_FIELD_PUBLIC_STATE: {
