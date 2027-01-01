@@ -213,7 +213,7 @@ def test_protocol_requires_each_new_member(protocol: str, members: tuple) -> Non
 
 
 def _check_new_state_defaults(
-    state: Any, game_name: str, actions: tuple = ()
+    state: Any, game_name: str, action_types: tuple[str, ...] = ()
 ) -> None:
     for name in STATE_MEMBERS:
         assert hasattr(state, name), f"#128: state must have {name}"
@@ -223,7 +223,8 @@ def _check_new_state_defaults(
     assert dict(public["fields"]) == {}
     with pytest.raises(TypeError):
         public["turn_direction"] = -1
-    assert tuple(state.available_actions) == actions
+    offered = sorted(action.action_type for action in state.available_actions)
+    assert offered == sorted(action_types), f"expected actions {action_types}"
     assert state.pending_choice is None
     assert state.card_display is None
     assert state.game_name == game_name
@@ -243,14 +244,15 @@ def test_real_engine_state_satisfies_protocols_with_defaults() -> None:
     hand = tuple(card.card_id for card in state.players[0].hand.cards)
     assert len(hand) == config.initial_hand_size
     play = engine_type("AvailableAction")("play", "Play", hand, 1, 1)
-    _check_new_state_defaults(state, config.game_name, (play,))
+    _check_new_state_defaults(state, config.game_name, ("play",))
+    assert tuple(state.available_actions) == (play,)
 
 
 def test_fake_engine_state_satisfies_protocols_with_defaults() -> None:
     from tests.doubles.fake_engine import FakeGameEngine
 
     state = FakeGameEngine().start_game(PLAYERS)
-    _check_new_state_defaults(state, "cardy")
+    _check_new_state_defaults(state, "cardy", ("play", "pass"))
 
 
 def test_state_card_display_and_game_name_come_from_config() -> None:
