@@ -218,8 +218,7 @@ class GameState:
 
     @property
     def card_display(self) -> Mapping[str, Any] | None:
-        # The config field is added by the config checks of #128.
-        return getattr(self.config, "card_display", None)
+        return self.config.card_display
 
     @property
     def game_name(self) -> str:
