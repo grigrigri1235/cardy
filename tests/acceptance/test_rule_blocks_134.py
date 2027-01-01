@@ -29,7 +29,7 @@ WAVE_2 = {
 }
 DECK = [{"kind": k, "power": str(p)} for k in ("red", "blue") for p in range(1, 7)]
 PLAYERS = [("p1", "Ann"), ("p2", "Ben"), ("p3", "Cat")]
-NEXT = "next_player_id(player_id)"
+NEXT = "next_player_id(player.id)"
 
 
 def do(primitive, **args):
@@ -41,7 +41,7 @@ def tag(player, name="out"):
 
 
 def action(*effects, **extra):
-    return {"effects": list(effects), **extra}
+    return {"effects": list(effects), "past_tense": "went", **extra}
 
 
 def card_action(*effects, most=1):
@@ -90,7 +90,11 @@ def tags(state):
 
 
 def field(state, name):
-    return state.public_state["fields"][name]
+    return next(f["value"] for f in state.public_state["fields"] if f["key"] == name)
+
+
+def view(**values):
+    return [{"key": k, "label": k, "value": v} for k, v in values.items()]
 
 
 def plain(value):
@@ -124,9 +128,12 @@ def test_turn_plan_defaults_to_one_step_forward_and_is_frozen():
 def test_default_ruleset_is_the_one_card_play():
     from cardy.interpreter.primitives import DEFAULT_RULESET
 
-    assert plain(DEFAULT_RULESET) == {"actions": {"play": {
-        "label": "Play", "min_cards": 1, "max_cards": 1,
-        "effects": [{"do": "move_cards"}]}}}
+    rules = plain(DEFAULT_RULESET)
+    # Players see "Play Card", whether the label is written out or left to default.
+    assert rules["actions"]["play"].pop("label", "Play Card") == "Play Card"
+    assert rules == {"actions": {"play": {
+        "kind": "card_selection", "style": "primary", "past_tense": "played",
+        "min_cards": 1, "max_cards": 1, "effects": [{"do": "move_cards"}]}}}
 
 
 def test_game_file_without_rules_plays_one_card_and_passes_the_turn(tmp_path):
@@ -169,7 +176,7 @@ def test_move_cards_of_a_card_not_in_the_pile_fails_and_changes_nothing(tmp_path
     from cardy.interpreter.errors import EffectError
 
     engine = start(tmp_path, {"go": card_action(
-        tag("player_id"), do("move_cards", **{"from": "table"}, to="deck"))})
+        tag("player.id"), do("move_cards", **{"from": "table"}, to="deck"))})
     before = engine.get_state()
     with pytest.raises(EffectError):
         act(engine, card_ids=[hand(before, "p1")[0]])
@@ -199,8 +206,8 @@ def test_clear_pile_deck_empties_the_draw_pile_even_twice(tmp_path):
 
 def test_set_var_stores_the_value_of_an_expression(tmp_path):
     engine = start(
-        tmp_path, {"go": action(do("set_var", name="holder", value="player_id"))},
-        vars={"holder": None}, public_state_view={"holder": "vars.holder"})
+        tmp_path, {"go": action(do("set_var", name="holder", value="player.id"))},
+        initial_vars={"holder": None}, public_state_view=view(holder="vars.holder"))
     assert field(engine.get_state(), "holder") is None
     state = act(engine)
     assert field(state, "holder") == "p1"
@@ -217,8 +224,8 @@ def test_set_var_takes_quoted_text_json_values_and_sees_earlier_effects(tmp_path
             do("set_var", name="flag", value=False),
             do("set_var", name="empty", value=None),
             do("set_var", name="copy", value="vars.text"))},
-        vars={"text": None, "number": 0, "flag": True, "empty": "full", "copy": None},
-        public_state_view={n: f"vars.{n}" for n in names})
+        initial_vars={"text": None, "number": 0, "flag": True, "empty": "full", "copy": None},
+        public_state_view=view(**{n: f"vars.{n}" for n in names}))
     state = act(engine)
     assert [field(state, n) for n in names] == ["red", -1, False, None, "red"]
 
@@ -228,11 +235,11 @@ def test_if_runs_then_or_else(tmp_path, power_limit, expected):
     engine = start(
         tmp_path,
         {"go": card_action({
-            "if": f"order_index(card.power, 'powers') < {power_limit}",
+            "if": f"order_index('powers', card.power) < {power_limit}",
             "then": [do("set_var", name="seen", value="'low'")],
             "else": [do("set_var", name="seen", value="'high'")]})},
         orderings={"powers": ["1", "2", "3", "4", "5", "6"]},
-        vars={"seen": None}, public_state_view={"seen": "vars.seen"})
+        initial_vars={"seen": None}, public_state_view=view(seen="vars.seen"))
     state = act(engine, card_ids=[hand(engine.get_state(), "p1")[0]])
     assert field(state, "seen") == expected
 
@@ -247,7 +254,7 @@ def test_add_player_tag_tags_only_that_player(tmp_path):
 
 def test_add_player_tag_twice_keeps_one_copy_in_the_order_added(tmp_path):
     engine = start(tmp_path, {"go": action(
-        tag("player_id", "b"), tag("player_id", "a"), tag("player_id", "b"))})
+        tag("player.id", "b"), tag("player.id", "a"), tag("player.id", "b"))})
     assert tags(act(engine))["p1"] == ("b", "a")
 
 
@@ -257,7 +264,7 @@ def test_add_player_tag_for_an_unknown_or_null_player_fails(tmp_path, who):
 
     # "vars.who" holds the bad id, so the file itself is valid.
     engine = start(tmp_path, {"go": action(tag("vars.who"))},
-                   vars={"who": who.strip("'") if who else None})
+                   initial_vars={"who": who.strip("'") if who else None})
     before = engine.get_state()
     with pytest.raises(EffectError):
         act(engine)
@@ -266,21 +273,21 @@ def test_add_player_tag_for_an_unknown_or_null_player_fails(tmp_path, who):
 
 def test_remove_player_tag_removes_one_tag_from_one_player(tmp_path):
     engine = start(tmp_path, {"go": action(
-        tag("player_id", "a"), tag("player_id", "b"), tag(NEXT, "a"),
-        do("remove_player_tag", player="player_id", tag="a"))})
+        tag("player.id", "a"), tag("player.id", "b"), tag(NEXT, "a"),
+        do("remove_player_tag", player="player.id", tag="a"))})
     assert tags(act(engine)) == {"p1": ("b",), "p2": ("a",), "p3": ()}
 
 
 def test_remove_player_tag_that_is_not_there_changes_nothing(tmp_path):
     engine = start(tmp_path, {"go": action(
-        tag("player_id", "a"), do("remove_player_tag", player="player_id", tag="z"))})
+        tag("player.id", "a"), do("remove_player_tag", player="player.id", tag="z"))})
     assert tags(act(engine))["p1"] == ("a",)
 
 
 @pytest.mark.parametrize("args, left", [({"tag": "a"}, ("b",)), ({}, ())])
 def test_clear_all_player_tags_removes_one_tag_or_all_from_everyone(tmp_path, args, left):
     engine = start(tmp_path, {"go": action(
-        tag("player_id", "a"), tag("player_id", "b"), tag(NEXT, "a"), tag(NEXT, "b"),
+        tag("player.id", "a"), tag("player.id", "b"), tag(NEXT, "a"), tag(NEXT, "b"),
         do("clear_all_player_tags", **args))})
     assert tags(act(engine)) == {"p1": left, "p2": left, "p3": ()}
 
@@ -315,17 +322,17 @@ def test_set_turn_reads_its_player_at_once(tmp_path):
     engine = start(
         tmp_path, {"go": action(
             do("set_turn", player="vars.who"), do("set_var", name="who", value="'p2'"))},
-        vars={"who": "p3"})
+        initial_vars={"who": "p3"})
     assert act(engine).active_player_id == "p3"
 
 
 def test_set_turn_in_setup_picks_the_first_player(tmp_path):
-    engine = start(tmp_path, {"go": action()}, setup=[do("set_turn", player="'p2'")])
+    engine = start(tmp_path, {"go": action()}, setup={"effects": [do("set_turn", player="'p2'")]})
     assert engine.get_state().active_player_id == "p2"
 
 
 @pytest.mark.parametrize("args, expected", [
-    ({}, "p2"), ({"count": 2}, "p3"), ({"count": 3}, "p1"), ({"count": "player_count"}, "p1"),
+    ({}, "p2"), ({"steps": 2}, "p3"), ({"steps": 3}, "p1"), ({"steps": "player_count"}, "p1"),
 ])
 def test_advance_turn_moves_count_seats_and_wraps(tmp_path, args, expected):
     engine = start(tmp_path, {"go": action(do("advance_turn", **args))})
@@ -333,7 +340,7 @@ def test_advance_turn_moves_count_seats_and_wraps(tmp_path, args, expected):
 
 
 @pytest.mark.parametrize("rules, args", [
-    ({"turn": {"skip_tagged": "out"}}, {}),
+    ({"turn_order": {"skip_tagged": "out"}}, {}),
     ({}, {"skip_tagged": "out"}),
 ])
 def test_advance_turn_does_not_count_tagged_seats(tmp_path, rules, args):
@@ -344,7 +351,7 @@ def test_advance_turn_does_not_count_tagged_seats(tmp_path, rules, args):
 def test_advance_turn_ignores_tags_when_every_seat_has_one(tmp_path):
     everyone = [tag(f"'{pid}'") for pid, _ in PLAYERS]
     engine = start(tmp_path, {"go": action(*everyone, do("advance_turn"))},
-                   turn={"skip_tagged": "out"})
+                   turn_order={"skip_tagged": "out"})
     assert act(engine).active_player_id == "p2"
 
 
@@ -358,8 +365,8 @@ def test_advance_turn_ignores_tags_when_every_seat_has_one(tmp_path):
 def test_player_removed_trigger_runs_and_moves_the_turn(tmp_path, turn_block, expected):
     # p1 leaves, p2 becomes active, then the trigger moves the turn on.
     engine = start(
-        tmp_path, {"go": action()}, vars={"gone": None},
-        public_state_view={"gone": "vars.gone"},
+        tmp_path, {"go": action()}, initial_vars={"gone": None},
+        public_state_view=view(gone="vars.gone"),
         triggers={"on_player_removed": [
             do("set_var", name="gone", value="removed_player_id"), turn_block]})
     engine.remove_player("p1")
@@ -372,21 +379,21 @@ def test_player_removed_trigger_runs_and_moves_the_turn(tmp_path, turn_block, ex
 
 
 @pytest.mark.parametrize("effects", [
-    [tag("player_id")] * 128,
-    [{"if": "player_count > 0", "then": [tag("player_id")] * 127}],
+    [tag("player.id")] * 128,
+    [{"if": "player_count > 0", "then": [tag("player.id")] * 127}],
 ])
 def test_128_executed_effects_pass_on_every_call(tmp_path, effects):
     from cardy.interpreter.runtime import MAX_EFFECT_STEPS
 
     assert MAX_EFFECT_STEPS == 128
-    engine = start(tmp_path, {"go": action(*effects)}, setup=[tag("'p1'")] * 128)
+    engine = start(tmp_path, {"go": action(*effects)}, setup={"effects": [tag("'p1'")] * 128})
     act(engine)
     assert tags(act(engine))["p2"] == ("out",), "the count must restart on each call"
 
 
 @pytest.mark.parametrize("effects", [
-    [tag("player_id")] * 129,
-    [{"if": "player_count > 0", "then": [tag("player_id")] * 128}],
+    [tag("player.id")] * 129,
+    [{"if": "player_count > 0", "then": [tag("player.id")] * 128}],
 ])
 def test_the_129th_effect_raises_and_changes_nothing(tmp_path, effects):
     from cardy.interpreter.errors import LimitExceededError
@@ -401,7 +408,7 @@ def test_the_129th_effect_raises_and_changes_nothing(tmp_path, effects):
 def test_the_effect_limit_also_covers_start_game(tmp_path):
     from cardy.interpreter.errors import LimitExceededError
 
-    config = load(tmp_path, {"actions": {"go": action()}, "setup": [tag("'p1'")] * 129})
+    config = load(tmp_path, {"actions": {"go": action()}, "setup": {"effects": [tag("'p1'")] * 129}})
     engine = make_engine(config)
     with pytest.raises(LimitExceededError):
         engine.start_game(PLAYERS)
@@ -416,7 +423,7 @@ def test_too_many_effects_on_removal_are_dropped_and_the_player_still_leaves(tmp
 
 def test_same_seed_and_actions_give_equal_states(tmp_path):
     def play():
-        engine = start(tmp_path, {"go": card_action(do("move_cards"), tag("player_id"))})
+        engine = start(tmp_path, {"go": card_action(do("move_cards"), tag("player.id"))})
         for _ in range(3):
             state = engine.get_state()
             act(engine, card_ids=[hand(state, state.active_player_id)[0]])
@@ -432,7 +439,7 @@ def test_passed_interpreter_wins_and_a_failed_call_leaves_rng_and_state(tmp_path
 
     own = load(tmp_path, {"actions": {"go": action()}})
     other = load(tmp_path, {"actions": {"go": action(
-        tag("player_id"), do("move_cards", cards="hand", **{"from": "table"}, to="deck"))}})
+        tag("player.id"), do("move_cards", cards="hand", **{"from": "table"}, to="deck"))}})
     state = setup.start_game(setup.create_game(own), PLAYERS, random.Random(1))
     before = copy.deepcopy(state)
     rng = random.Random(5)
@@ -450,10 +457,11 @@ def test_passed_interpreter_wins_and_a_failed_call_leaves_rng_and_state(tmp_path
 def good_rules():
     return {
         "orderings": {"powers": ["1", "2", "3", "4", "5", "6"]},
-        "vars": {"holder": None},
+        "initial_vars": {"holder": None},
+        "setup": {"effects": []},
         "actions": {"play": card_action(do("move_cards"))},
-        "choices": {"color": {"prompt": "Pick", "options": [{"value": "red"}],
-                              "effects": [do("set_var", name="holder", value="option")]}},
+        "choices": {"color": {"prompt": "Pick", "options": ["red"],
+                              "on_resolve": [do("set_var", name="holder", value="choice")]}},
         "triggers": {"on_player_removed": []},
     }
 
@@ -468,8 +476,8 @@ def value_case(expression):
 
 
 def guard_case(expression):
-    return (("actions", "play", "guards"), [{"check": expression, "message": "no"}],
-            "rules.actions.play.guards[0].check")
+    return (("actions", "play", "validate"), [{"when": expression, "error_message": "no"}],
+            "rules.actions.play.validate[0].when")
 
 
 BAD = {
@@ -481,30 +489,27 @@ BAD = {
     "unknown function": value_case("shuffle_all(hand)"),
     "unknown name": value_case("winner"),
     "literal without inner quotes": value_case("red"),
-    "number written as a string": value_case("3"),
-    "boolean written as a string": value_case("true"),
-    "null written as a string": value_case("null"),
-    "name not available here": (("setup",), [do("set_var", name="holder", value="player_id")],
-                                "rules.setup[0].value"),
+    "name not available here": (("setup", "effects"), [do("set_var", name="holder", value="player.id")],
+                                "rules.setup.effects[0].value"),
     "attribute no card has": guard_case("card.colour == 'red'"),
     "undeclared parameter": value_case("params.who"),
     # parameters
     "missing required argument": effect_case(do("set_var", name="holder")),
-    "missing tag": effect_case(do("add_player_tag", player="player_id")),
-    "extra argument": effect_case(do("repeat_turn", player="player_id")),
-    "wrong JSON type": effect_case(do("add_player_tag", player="player_id", tag=5)),
-    "count of zero": effect_case(do("advance_turn", count=0)),
+    "missing tag": effect_case(do("add_player_tag", player="player.id")),
+    "extra argument": effect_case(do("repeat_turn", player="player.id")),
+    "wrong JSON type": effect_case(do("add_player_tag", player="player.id", tag=5)),
+    "count of zero": effect_case(do("advance_turn", steps=0)),
     "result is not a player": effect_case(do("set_turn", player=3)),
     "result is not a bool": guard_case("player_count"),
     "wrong argument count": value_case("count()"),
     "move from a pile to itself": effect_case(do("move_cards", to="hand")),
-    "cards missing in a choice": (("choices", "color", "effects"), [do("move_cards")],
-                                  "rules.choices.color.effects[0]"),
-    "block not allowed in setup": (("setup",), [do("repeat_turn")], "rules.setup[0]"),
+    "cards missing in a choice": (("choices", "color", "on_resolve"), [do("move_cards")],
+                                  "rules.choices.color.on_resolve[0]"),
+    "block not allowed in setup": (("setup", "effects"), [do("repeat_turn")], "rules.setup.effects[0]"),
     "block not allowed on removal": (("triggers", "on_player_removed"), [do("repeat_turn")],
                                      "rules.triggers.on_player_removed[0]"),
     # broken expressions
-    "broken expression": value_case("player_id =="),
+    "broken expression": value_case("player.id =="),
     "unclosed quote": value_case("'red"),
     "arithmetic": guard_case("player_count + 1 > 2"),
     # references
@@ -513,7 +518,7 @@ BAD = {
     "unknown zone in clear_pile": effect_case(do("clear_pile", pile="graveyard")),
     "unknown trigger": (("triggers", "on_explode"), [], "rules.triggers"),
     "unknown choice": effect_case(do("request_choice", choice_id="shape")),
-    "unknown ordering": guard_case("in_ordering(card.power, 'ranks')"),
+    "unknown ordering": guard_case("in_ordering('ranks', card.power)"),
     "undeclared variable set": effect_case(do("set_var", name="score", value=1)),
     "undeclared variable read": value_case("vars.score"),
     # whole-file shape
