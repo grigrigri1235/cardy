@@ -33,6 +33,18 @@ def _validate_positive_finite(name: str, value: Any) -> float:
 
 def _cleanup_session(start_result: StartScreenResult) -> None:
     """Safely close the client, await GAME_OVER CLOSE drain if active, and stop server."""
+    server = start_result.server
+    if server is not None:
+        # Take the host out of the game on this thread, before LEAVE is sent.
+        try:
+            player_id = start_result.client.player_id
+            if player_id is not None:
+                conn = server.get_connection_by_player(player_id)
+                if conn is not None:
+                    server.disconnect_connection(conn.conn_id)
+        except Exception:
+            pass
+
     try:
         start_result.client.close()
     except Exception:
@@ -47,7 +59,6 @@ def _cleanup_session(start_result: StartScreenResult) -> None:
             except Exception:
                 pass
 
-    server = start_result.server
     if server is not None and server.is_running:
         server.stop()
 

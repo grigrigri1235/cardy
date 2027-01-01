@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,6 +22,8 @@ httpx = pytest.importorskip("httpx")
 
 from starlette.testclient import TestClient  # noqa: E402
 from starlette.websockets import WebSocketDisconnect  # noqa: E402
+
+from cardy.networking.router import GameSessionRouter  # noqa: E402
 
 TOKEN = "test-token-abc"
 WAIT = 5.0
@@ -663,6 +666,25 @@ class TestPagesAndConfigs:
         response = web.post("/api/host", body)
         assert response.status_code == 400
         assert response.json()["code"] == "ALREADY_CONNECTED"
+
+
+def test_joiner_gets_game_over_before_disconnect_when_host_leaves(
+    make_web, monkeypatch
+):
+    leave = GameSessionRouter._handle_leave
+
+    def slow_leave(router, conn, message):
+        time.sleep(0.5)  # the server is slow to read the host's LEAVE
+        leave(router, conn, message)
+
+    monkeypatch.setattr(GameSessionRouter, "_handle_leave", slow_leave)
+    with contextmanager(start_game)(make_web) as (ann, _, _, b, _):
+        ann.bridge.disconnect()
+        seen = []
+        while "LOCAL_DISCONNECT" not in seen:
+            seen.append(b.next()["type"])
+
+    assert seen[-2:] == ["GAME_OVER", "LOCAL_DISCONNECT"]
 
 
 class TestBrokenMessages:
