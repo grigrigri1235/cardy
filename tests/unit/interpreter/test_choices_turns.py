@@ -13,30 +13,31 @@ from cardy.interpreter.schema import validate_rules
 
 CHOICE = {
     "prompt": "Pick one",
-    "options": [
-        {"value": "a", "label": "First", "accent_hex": "#112233"},
-        {"value": "b"},
-    ],
-    "effects": [],
+    "options": ["a", "b"],
+    "on_resolve": [],
 }
 
 
 def config(**places):
     rules = {
-        "turn": {"skip_tagged": "out"},
-        "actions": {"go": {"effects": places.get("actions", [])}},
+        "turn_order": {"skip_tagged": "out"},
+        "actions": {
+            "go": {"effects": places.get("actions", []), "past_tense": "went"}
+        },
         "choices": {
             "pick": {
                 **CHOICE,
-                "effects": places.get("choices", []),
+                "on_resolve": places.get("choices", []),
                 "on_cancel": places.get("on_cancel", []),
             }
         },
-        "setup": places.get("setup", []),
+        "setup": {"effects": places.get("setup", [])},
         "triggers": {"on_player_removed": places.get("on_player_removed", [])},
     }
+    card_display = {"accent_attr": "v", "accent_colors": {"a": "#112233"}}
     return GameConfig(
-        deck_size=12, initial_hand_size=2, min_players=2, max_players=4, rules=rules
+        deck_size=12, initial_hand_size=2, min_players=2, max_players=4, rules=rules,
+        card_display=card_display,
     )
 
 
@@ -67,7 +68,7 @@ def test_skip_adds_to_the_steps_of_the_plan(seats, direction, args, steps):
 
 def test_skips_add_up_and_keep_the_tag_of_the_plan():
     result = run(
-        do("advance_turn", count=2, skip_tagged="gone"),
+        do("advance_turn", steps=2, skip_tagged="gone"),
         do("skip_turns"),
         do("skip_turns", count=2),
     )
@@ -123,7 +124,7 @@ def test_request_opens_the_choice_for_the_acting_player():
         "pick",
         "p1",
         "Pick one",
-        (ChoiceOption("a", "First", "#112233"), ChoiceOption("b", "b")),
+        (ChoiceOption("a", "a", "#112233"), ChoiceOption("b", "b")),
     )
     assert result.plan == TurnPlan("advance", 1, "out")
 
@@ -193,7 +194,7 @@ def test_places(block, place):
         (do("request_choice"), "choice_id"),
         (do("skip_turns", count=0), "count"),
         (do("reverse_direction", count=1), "count"),
-        (do("clear_choice", player="player_id"), "player"),
+        (do("clear_choice", player="player.id"), "player"),
     ],
 )
 def test_bad_arguments_fail_at_load(effect, path):

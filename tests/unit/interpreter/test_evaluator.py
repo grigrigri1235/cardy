@@ -96,7 +96,7 @@ def test_member_access_on_card_player_and_mapping():
     }
     assert run("[card.card_id, card.color, card.size]", **names) == ("c1", "red", None)
     assert run(
-        "[player.player_id, player.username, player.tags, player.hand_size]", **names
+        "[player.id, player.username, player.tags, player.hand_size]", **names
     ) == ("p1", "Ann", ("passed",), 1)
     assert run("vars.a", **names) == (1, 2)
     assert run("vars.missing", **names) is None

@@ -9,34 +9,35 @@ from cardy.interpreter.errors import InterpreterError
 
 GOOD = {
     "orderings": {"sizes": ["1", "2"]},
-    "vars": {"holder": None},
-    "turn": {"skip_tagged": "out"},
-    "setup": [{"do": "set_var", "name": "holder", "value": None}],
+    "initial_vars": {"holder": None},
+    "turn_order": {"skip_tagged": "out"},
+    "setup": {"effects": [{"do": "set_var", "name": "holder", "value": None}]},
     "actions": {
         "play": {
             "label": "Play",
             "min_cards": 1,
             "max_cards": 1,
+            "past_tense": "played",
             "params_schema": {
                 "n": {"type": "integer", "min": 1, "max": 3, "default": 2},
                 "c": {"type": "option", "options": [{"value": "a", "label": "A"}]},
             },
-            "guards": [
-                {"check": "in_ordering(card.size, 'sizes') and params.n > 0", "message": "No."}
+            "validate": [
+                {"when": "in_ordering('sizes', card.size) and params.n > 0", "error_message": "No."}
             ],
             "effects": [
                 {"do": "move_cards"},
                 {"if": "card.size == '2'", "then": [{"do": "repeat_turn"}], "else": []},
-                {"do": "set_var", "name": "holder", "value": "player_id"},
+                {"do": "set_var", "name": "holder", "value": "player.id"},
             ],
         }
     },
     "choices": {
         "pick": {
             "prompt": "Pick",
-            "options": [{"value": "a", "accent_hex": "#00ff00"}],
-            "effects": [{"do": "set_var", "name": "holder", "value": "option"}],
-            "on_cancel": [{"do": "add_player_tag", "player": "player_id", "tag": "out"}],
+            "options": ["a"],
+            "on_resolve": [{"do": "set_var", "name": "holder", "value": "choice"}],
+            "on_cancel": [{"do": "add_player_tag", "player": "player.id", "tag": "out"}],
         }
     },
     "triggers": {
@@ -44,7 +45,9 @@ GOOD = {
             {"do": "set_turn", "player": "next_player_id(removed_player_id)"}
         ]
     },
-    "public_state_view": {"holder": "player_name(vars.holder)"},
+    "public_state_view": [
+        {"key": "holder", "label": "Holder", "value": "player_name(vars.holder)"}
+    ],
 }
 
 
@@ -54,7 +57,7 @@ def config(rules):
         initial_hand_size=1,
         min_players=2,
         max_players=2,
-        deck={"groups": [{"for_each": {"size": ["1", "2"]}, "copies": 2}]},
+        deck={"groups": [{"cartesian": {"size": ["1", "2"]}, "copies": 2}]},
         rules=rules,
     )
 
@@ -80,7 +83,7 @@ def changed(where, value):
 
 PLAY = "actions.play"
 EFFECT = f"{PLAY}.effects.0"
-CHECK = f"{PLAY}.guards.0.check"
+CHECK = f"{PLAY}.validate.0.when"
 SET = f"{PLAY}.effects.2"
 REMOVED = "triggers.on_player_removed.0"
 
@@ -96,21 +99,22 @@ def do(block, **args):
         ("extra", 1, "rules.extra"),
         ("actions", ..., "rules.actions"),
         ("actions", {}, "rules.actions"),
-        ("actions.choose", {"effects": []}, "rules.actions.choose"),
+        ("actions.choose", {"effects": [], "past_tense": "chose"}, "rules.actions.choose"),
         ("orderings.sizes", [], "rules.orderings.sizes"),
         ("orderings.sizes", ["1", "1"], "rules.orderings.sizes"),
-        ("vars.holder", [], "rules.vars.holder"),
-        ("vars.a b", 1, "rules.vars.a b"),
-        ("turn.other", 1, "rules.turn.other"),
+        ("initial_vars.holder", [], "rules.initial_vars.holder"),
+        ("initial_vars.a b", 1, "rules.initial_vars.a b"),
+        ("turn_order.other", 1, "rules.turn_order.other"),
         ("setup", {}, "rules.setup"),
+        ("setup", [], "rules.setup"),
         ("triggers.on_win", [], "rules.triggers.on_win"),
         (f"{PLAY}.effects", ..., "rules.actions.play.effects"),
         (f"{PLAY}.label", "", "rules.actions.play.label"),
         (f"{PLAY}.min_cards", 2, "rules.actions.play.min_cards"),
         (f"{PLAY}.max_cards", True, "rules.actions.play.max_cards"),
         (f"{PLAY}.counts_as_turn", 1, "rules.actions.play.counts_as_turn"),
-        (f"{PLAY}.guards.0.message", ..., "guards[0].message"),
-        (f"{PLAY}.guards.0.error", "OTHER", "guards[0].error"),
+        (f"{PLAY}.validate.0.error_message", ..., "validate[0].error_message"),
+        (f"{PLAY}.validate.0.error_type", "OTHER", "validate[0].error_type"),
         (f"{PLAY}.params_schema.card_ids", {"type": "string"}, "params_schema.card_ids"),
         (f"{PLAY}.params_schema.n.type", "float", "params_schema.n.type"),
         (f"{PLAY}.params_schema.n.default", True, "params_schema.n.default"),
@@ -118,53 +122,51 @@ def do(block, **args):
         (f"{PLAY}.params_schema.c.options", ..., "params_schema.c.options"),
         ("choices.pick.prompt", ..., "rules.choices.pick.prompt"),
         ("choices.pick.options", [], "rules.choices.pick.options"),
-        ("choices.pick.options.0.accent_hex", "red", "options[0].accent_hex"),
+        ("choices.pick.options.0", {"value": "a"}, "options"),
         # effects
         (EFFECT, do("fly"), "effects[0].do"),
         (EFFECT, {}, "effects[0].do"),
         (EFFECT, do("move_cards", cards_="cards"), "effects[0].cards_"),
-        (EFFECT, do("add_player_tag", player="player_id"), "effects[0].tag"),
+        (EFFECT, do("add_player_tag", player="player.id"), "effects[0].tag"),
         (EFFECT, do("clear_pile", pile="hand"), "effects[0].pile"),
         (EFFECT, do("move_cards", to="hand"), "effects[0].to"),
-        (EFFECT, do("advance_turn", count=0), "effects[0].count"),
-        (EFFECT, do("advance_turn", count=1.5), "effects[0].count"),
+        (EFFECT, do("advance_turn", steps=0), "effects[0].steps"),
+        (EFFECT, do("advance_turn", steps=1.5), "effects[0].steps"),
         (EFFECT, {"if": "true"}, "effects[0].then"),
-        ("setup.0", do("repeat_turn"), "rules.setup[0].do"),
-        ("setup.0", do("move_cards", **{"from": "deck"}), "rules.setup[0].cards"),
-        ("choices.pick.effects.0", do("move_cards"), "effects[0].cards"),
-        ("choices.pick.on_cancel.0", do("set_turn", player="player_id"), "on_cancel[0].do"),
+        ("setup.effects.0", do("repeat_turn"), "rules.setup.effects[0].do"),
+        ("setup.effects.0", do("move_cards", **{"from": "deck"}), "rules.setup.effects[0].cards"),
+        ("choices.pick.on_resolve.0", do("move_cards"), "on_resolve[0].cards"),
+        ("choices.pick.on_cancel.0", do("set_turn", player="player.id"), "on_cancel[0].do"),
         (REMOVED, do("repeat_turn"), "on_player_removed[0].do"),
         # references
         (SET + ".name", "nobody", "effects[2].name"),
-        (CHECK, "vars.nobody == null", "guards[0].check"),
-        (CHECK, "in_ordering(card.size, 'nope')", "guards[0].check"),
-        (CHECK, "in_ordering(card.size, vars.holder)", "guards[0].check"),
+        (CHECK, "vars.nobody == null", "validate[0].when"),
+        (CHECK, "in_ordering('nope', card.size)", "validate[0].when"),
+        (CHECK, "in_ordering(vars.holder, card.size)", "validate[0].when"),
         # expressions
-        (CHECK, "1 <", "guards[0].check"),
-        (CHECK, "(" * 40 + "true" + ")" * 40, "guards[0].check"),
-        (CHECK, "nobody == 1", "guards[0].check"),
-        (CHECK, "option == 'a'", "guards[0].check"),
-        (CHECK, "shout(1)", "guards[0].check"),
-        (CHECK, "count() == 0", "guards[0].check"),
+        (CHECK, "1 <", "validate[0].when"),
+        (CHECK, "(" * 40 + "true" + ")" * 40, "validate[0].when"),
+        (CHECK, "nobody == 1", "validate[0].when"),
+        (CHECK, "choice == 'a'", "validate[0].when"),
+        (CHECK, "shout(1)", "validate[0].when"),
+        (CHECK, "count() == 0", "validate[0].when"),
         (SET + ".value", "red", "effects[2].value"),
-        (SET + ".value", "3", "effects[2].value"),
-        (SET + ".value", "null", "effects[2].value"),
-        ("public_state_view.holder", "player_id", "public_state_view.holder"),
+        ("public_state_view.0.value", "player.id", "public_state_view[0].value"),
         # attributes
-        (CHECK, "card.colour == 'x'", "guards[0].check"),
-        (CHECK, "top_card.colour == 'x'", "guards[0].check"),
-        (CHECK, "all_equal(cards, 'colour')", "guards[0].check"),
-        (CHECK, "any_card(cards, 'colour', 'x')", "guards[0].check"),
-        (CHECK, "player.hand == []", "guards[0].check"),
-        (CHECK, "params.m == 1", "guards[0].check"),
+        (CHECK, "card.colour == 'x'", "validate[0].when"),
+        (CHECK, "top_card.colour == 'x'", "validate[0].when"),
+        (CHECK, "all_equal(cards, 'colour')", "validate[0].when"),
+        (CHECK, "any_card(cards, 'colour', 'x')", "validate[0].when"),
+        (CHECK, "player.hand == []", "validate[0].when"),
+        (CHECK, "params.m == 1", "validate[0].when"),
         # result types
-        (CHECK, "count(cards)", "guards[0].check"),
-        (CHECK, "vars", "guards[0].check"),
+        (CHECK, "count(cards)", "validate[0].when"),
+        (CHECK, "vars", "validate[0].when"),
         (SET + ".value", "hand", "effects[2].value"),
         (EFFECT, do("set_turn", player="player"), "effects[0].player"),
         (EFFECT, do("set_turn", player=None), "effects[0].player"),
         (EFFECT, do("move_cards", cards="top_card"), "effects[0].cards"),
-        (EFFECT, do("advance_turn", count="player_id"), "effects[0].count"),
+        (EFFECT, do("advance_turn", steps="player.id"), "effects[0].steps"),
     ],
 )
 def test_a_fault_is_rejected_with_its_path(where, value, path):
@@ -181,7 +183,7 @@ def test_an_expression_error_keeps_the_column_and_the_cause():
 
 
 def test_results_not_known_at_load_pass():
-    for value in ("vars.holder", "first(hand)", "vars.holder ?? first(players)"):
+    for value in ("vars.holder", "first(hand)", "vars.holder ?? first(players)", "3", "null"):
         validate_rules(config(changed(SET + ".value", value)))
 
 
@@ -195,7 +197,7 @@ def nested(levels, branch="then"):
     effects = []
     for _ in range(levels):
         effects = [{"if": True, "then": [], "else": [], branch: effects}]
-    return {"actions": {"go": {"effects": []}}, "setup": effects}
+    return {"actions": {"go": {"effects": [], "past_tense": "went"}}, "setup": {"effects": effects}}
 
 
 @pytest.mark.parametrize("branch", ["then", "else"])
@@ -203,7 +205,7 @@ def test_32_if_levels_pass_and_33_are_rejected_with_the_path(branch):
     validate_rules(config(nested(32, branch)))
     with pytest.raises(InvalidConfigError) as caught:
         validate_rules(config(nested(33, branch)))
-    assert "rules.setup[0]" + f".{branch}[0]" * 32 in str(caught.value)
+    assert "rules.setup.effects[0]" + f".{branch}[0]" * 32 in str(caught.value)
 
 
 def test_very_deep_nesting_is_rejected_without_a_recursion_error():

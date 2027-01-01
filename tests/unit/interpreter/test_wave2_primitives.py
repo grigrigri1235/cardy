@@ -19,7 +19,7 @@ def config(rules):
 
 
 def setup(deck=(), table=(), hand=()):
-    loaded = config({"actions": {"go": {"effects": []}}})
+    loaded = config({"actions": {"go": {"effects": [], "past_tense": "went"}}})
     state = make_state(
         config=loaded,
         players=[("p1", "Ann", hand), ("p2", "Bo", ())],
@@ -56,7 +56,7 @@ def recycle(**args):
 
 
 def draw(**args):
-    return {"do": "draw_cards", "player": "player_id", **args}
+    return {"do": "draw_cards", "player": "player.id", **args}
 
 
 def deal(**args):
@@ -234,7 +234,7 @@ def test_faults_are_reported_when_the_rules_load(effect):
         initial_hand_size=2,
         min_players=2,
         max_players=4,
-        rules={"actions": {"go": {"effects": [effect]}}},
+        rules={"actions": {"go": {"effects": [effect], "past_tense": "went"}}},
     )
     with pytest.raises(InvalidConfigError, match=r"rules\.actions\.go\.effects\[0\]"):
         RuleInterpreter(loaded)
@@ -245,8 +245,8 @@ def test_the_draw_pile_blocks_are_allowed_in_setup_and_on_removal():
     RuleInterpreter(
         config(
             {
-                "actions": {"go": {"effects": []}},
-                "setup": [deal()],
+                "actions": {"go": {"effects": [], "past_tense": "went"}},
+                "setup": {"effects": [deal()]},
                 "triggers": {"on_player_removed": effects[1:]},
             }
         )

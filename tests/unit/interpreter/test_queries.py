@@ -43,11 +43,11 @@ def test_exactly_the_18_names():
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("order_index('4', 'ranks')", 1),
-        ("order_index('9', 'ranks')", None),
-        ("order_index(null, 'ranks')", None),
-        ("in_ordering('3', 'ranks')", True),
-        ("in_ordering('9', 'ranks')", False),
+        ("order_index('ranks', '4')", 1),
+        ("order_index('ranks', '9')", None),
+        ("order_index('ranks', null)", None),
+        ("in_ordering('ranks', '3')", True),
+        ("in_ordering('ranks', '9')", False),
         ("count([1, 2])", 2),
         ("count(null)", 0),
         ("first([1, 2])", 1),
@@ -99,8 +99,8 @@ def test_results(source, expected):
 @pytest.mark.parametrize(
     "source",
     [
-        "order_index('3', 'nope')",
-        "in_ordering('3', 1)",
+        "order_index('nope', '3')",
+        "in_ordering(1, '3')",
         "count('ab')",
         "first(1)",
         "players_with_tag(null)",

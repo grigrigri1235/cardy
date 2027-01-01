@@ -14,7 +14,11 @@ from cardy.interpreter.primitives import DEFAULT_RULESET, PRIMITIVE_REGISTRY, Tu
 from cardy.interpreter.runtime import MAX_EFFECT_STEPS
 
 CARDS = tuple(Card(f"c{i}", {"v": str(i)}) for i in range(1, 7))
-RULES = {"vars": {"holder": None, "n": 0}, "turn": {"skip_tagged": "out"}, "actions": {"go": {"effects": []}}}
+RULES = {
+    "initial_vars": {"holder": None, "n": 0},
+    "turn_order": {"skip_tagged": "out"},
+    "actions": {"go": {"effects": [], "past_tense": "went"}},
+}
 
 
 def setup(rules=RULES, **fields):
@@ -55,7 +59,7 @@ def test_blocks_describe_their_arguments():
         "cards": ("expr", False, "cards"),
         "from": ("name", False, "hand"),
         "to": ("name", False, "table"),
-        "player": ("expr", False, "player_id"),
+        "player": ("expr", False, "player.id"),
     }
     assert PRIMITIVE_REGISTRY["set_var"].arguments["value"].required
     assert "setup" not in PRIMITIVE_REGISTRY["advance_turn"].places
@@ -88,8 +92,8 @@ def test_move_cards_between_table_and_deck_needs_no_player():
         do("set_var", name="n", value="players"),
         do("add_player_tag", player="'zz'", tag="a"),
         do("set_turn", player=None),
-        do("advance_turn", count=0),
-        do("advance_turn", count=True),
+        do("advance_turn", steps=0),
+        do("advance_turn", steps=True),
         do("nothing"),
         do("set_var", name="n"),
     ],
@@ -119,9 +123,9 @@ def test_a_missing_variable_reads_as_its_start_value():
 
 def test_tags():
     result = run(
-        do("add_player_tag", player="player_id", tag="a"),
-        do("add_player_tag", player="player_id", tag="a"),
-        do("add_player_tag", player="player_id", tag="b"),
+        do("add_player_tag", player="player.id", tag="a"),
+        do("add_player_tag", player="player.id", tag="a"),
+        do("add_player_tag", player="player.id", tag="b"),
         do("add_player_tag", player="'p2'", tag="a"),
         do("remove_player_tag", player="'p2'", tag="zz"),
     )
@@ -139,7 +143,7 @@ def test_the_last_plan_wins():
         "set", target="p2"
     )
     assert run(do("advance_turn")).plan == TurnPlan("advance", 1, "out")
-    assert run(do("advance_turn", count=2, skip_tagged="x")).plan == TurnPlan("advance", 2, "x")
+    assert run(do("advance_turn", steps=2, skip_tagged="x")).plan == TurnPlan("advance", 2, "x")
 
 
 def test_plan_is_passed_through_when_no_block_sets_one():
@@ -187,8 +191,8 @@ def test_rng_is_cloned():
 def test_errors_name_the_json_path():
     interpreter, state = setup()
     with pytest.raises(EffectError) as caught:
-        interpreter.run((do("set_turn", player="'zz'"),), state, path="rules.setup")
-    assert caught.value.path == "rules.setup[0].player"
+        interpreter.run((do("set_turn", player="'zz'"),), state, path="rules.setup.effects")
+    assert caught.value.path == "rules.setup.effects[0].player"
 
 
 def test_evaluate_reads_the_state_and_the_given_names():
