@@ -132,6 +132,7 @@ def play_over_web(configs: Path, config_name: str) -> dict[str, Any]:
     from cardy.engine.adapter import make_engine
     from cardy.ui.web.server import create_web_app
     from cardy.ui.web.session import WebSessionBridge
+    from tests.integration.test_genericity_gate import check_schema
     from tests.integration.test_web_ui_bridge import SocketCalls
 
     token, port = "smoke-token", 8123  # TestClient opens no real port
@@ -166,14 +167,19 @@ def play_over_web(configs: Path, config_name: str) -> dict[str, Any]:
                     first.send_json({"type": "START_GAME", "payload": {}})
                     for _ in range(3000):
                         messages = [read_until(s, "STATE_UPDATE", "GAME_OVER") for s in sockets]
-                        if messages[0]["payload"]["phase"] == "FINISHED":
-                            # The last state comes first, then the result.
-                            if messages[0]["type"] == "STATE_UPDATE":
-                                messages = [s.receive_json() for s in sockets]
-                                assert [m["type"] for m in messages] == ["GAME_OVER"] * 2
-                            assert messages[1]["payload"] == messages[0]["payload"]
-                            return messages[0]["payload"]
+                        kinds = [m["type"] for m in messages]
+                        assert kinds == ["STATE_UPDATE"] * 2, f"no last state: {kinds}"
                         states = [m["payload"] for m in messages]
+                        if any(state["phase"] == "FINISHED" for state in states):
+                            # The last state comes first, then the result.
+                            for state in states:
+                                assert state["phase"] == "FINISHED", state["phase"]
+                                assert state["active_player_id"] is None
+                                check_schema(state)
+                            over = [s.receive_json() for s in sockets]
+                            assert [m["type"] for m in over] == ["GAME_OVER"] * 2, over
+                            assert over[1]["payload"] == over[0]["payload"]
+                            return over[0]["payload"]
                         mover = next(
                             i for i, s in enumerate(states)
                             if s["you"]["available_actions"]

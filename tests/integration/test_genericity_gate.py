@@ -236,6 +236,25 @@ def next_message(client: CardyClient, *wanted: MessageType) -> WireMessage:
     raise AssertionError(f"Timed out waiting for {wanted} on {client.username!r}.")
 
 
+def read_game_over(states: dict[CardyClient, dict[str, Any]]) -> dict[str, Any]:
+    """Check each client's last state and take the ``GAME_OVER`` right after it."""
+    for client, payload in states.items():
+        assert payload["phase"] == "FINISHED", (
+            f"the last state of {client.username!r} is not FINISHED: {payload['phase']}"
+        )
+        assert payload["active_player_id"] is None, "nobody holds the turn after the game"
+        check_schema(payload)
+    endings = []
+    for client in states:
+        msg = client.receive(timeout=_TIMEOUT)
+        assert msg is not None and msg.type is MessageType.GAME_OVER, (
+            f"GAME_OVER must directly follow the last state, {client.username!r} got: {msg}"
+        )
+        endings.append(msg.payload)
+    assert all(e == endings[0] for e in endings), f"clients saw different endings: {endings}"
+    return endings[0]
+
+
 class Table:
     """The connected clients and the last payload each one received."""
 
@@ -263,13 +282,11 @@ class Table:
         }
         kinds = {m.type for m in replies.values()}
         assert len(kinds) == 1, f"clients got different message types: {kinds}"
-        if kinds == {MessageType.GAME_OVER}:
-            self.over = next(iter(replies.values())).payload
-            assert all(m.payload == self.over for m in replies.values()), (
-                f"clients saw different endings: {replies}"
-            )
+        assert kinds == {MessageType.STATE_UPDATE}, "GAME_OVER came without a last state"
+        self.states = {pid: m.payload for pid, m in replies.items()}
+        if any(p["phase"] == "FINISHED" for p in self.states.values()):
+            self.over = read_game_over({self.clients[pid]: p for pid, p in self.states.items()})
         else:
-            self.states = {pid: m.payload for pid, m in replies.items()}
             for payload in self.states.values():
                 check_schema(payload)
 

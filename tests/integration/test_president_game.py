@@ -23,6 +23,7 @@ from cardy.networking import CardyClient
 from cardy.networking.shutdown import ShutdownMode
 from cardy.protocol.messages import MessageType, WireMessage
 from cardy.ui.start_screen import host_game, join_game
+from tests.integration.test_genericity_gate import read_game_over
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "president.json"
 RANKS = GameConfig.from_json_file(CONFIG_PATH).rules["orderings"]["ranks"]
@@ -408,13 +409,13 @@ def test_three_clients_play_president_to_a_win_over_tcp(
             actor.send_action("play", {"card_ids": [card["card_id"]]})
 
         replies = {c: _next(c, MessageType.STATE_UPDATE, MessageType.GAME_OVER) for c in clients}
-        if all(m.type is MessageType.GAME_OVER for m in replies.values()):
-            assert card is not None and len(hand) == 1
-            over = replies[actor].payload
-            assert {m.payload["winner_id"] for m in replies.values()} == {actor.player_id}
-            break
         assert all(m.type is MessageType.STATE_UPDATE for m in replies.values())
         states = {c: m.payload for c, m in replies.items()}
+        if any(p["phase"] == "FINISHED" for p in states.values()):
+            over = read_game_over(states)
+            assert card is not None and len(hand) == 1
+            assert over["winner_id"] == actor.player_id
+            break
 
         new = states[actor]
         last = new["last_action"]

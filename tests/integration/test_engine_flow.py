@@ -39,6 +39,7 @@ from cardy.networking import CardyClient
 from cardy.networking.shutdown import ShutdownMode
 from cardy.protocol.messages import MessageType, WireMessage
 from cardy.ui.start_screen import StartScreenResult, host_game, join_game
+from tests.integration.test_genericity_gate import read_game_over
 from tests.doubles.fake_engine import wire_card
 from tests.doubles.fake_engine_functions import FakeEngineFunctions
 
@@ -244,12 +245,10 @@ def _play_to_game_over(
         assert len(types) == 1, f"Clients disagree on message type: {types}"
         if types == {MessageType.GAME_OVER}:
             raise AssertionError("GAME_OVER came without a last STATE_UPDATE.")
-        if {msg.payload["phase"] for msg in replies.values()} == {"FINISHED"}:
-            # The last state comes first, then the result.
-            over = {c: c.receive(timeout=5.0) for c in clients}
-            assert {m.type for m in over.values()} == {MessageType.GAME_OVER}
-            return {c: msg.payload for c, msg in over.items()}
         states = {c: msg.payload for c, msg in replies.items()}
+        if any(state["phase"] == "FINISHED" for state in states.values()):
+            # The last state comes first, then the result.
+            return dict.fromkeys(clients, read_game_over(states))
     raise AssertionError("Game did not reach GAME_OVER.")
 
 
