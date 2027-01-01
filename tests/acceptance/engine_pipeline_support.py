@@ -107,8 +107,8 @@ def rules_dict(*, trigger=None, on_cancel=None, wave2=False):
             ],
         }
         actions["draw"] = {"effects": [_do("draw_cards", player="player_id")]}
-        actions["churn"] = {"effects": [_do("recycle_pile")]}
-        actions["churn_fail"] = {"effects": [_do("recycle_pile"), unknown]}
+        actions["churn"] = {"effects": [_do("recycle_pile", **{"from": "table", "to": "deck"})]}
+        actions["churn_fail"] = {"effects": [_do("recycle_pile", **{"from": "table", "to": "deck"}), unknown]}
     return {
         "vars": {
             "holder": None,
