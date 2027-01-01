@@ -665,22 +665,36 @@ def test_action_play_and_pass_reach_engine_as_game_action_with_bound_player_id()
     assert (pass_.player_id, pass_.action_type) == ("player-2", "pass")
     assert dict(pass_.payload) == {}
     assert spoof.player_id == "player-2"
-    assert dict(spoof.payload) == {"card_ids": ("b1",)}
+    assert dict(spoof.payload) == {"card_ids": ("b1",), "player_id": "player-1"}
+
+
+def test_action_unknown_type_and_payload_are_forwarded_whole() -> None:
+    server, engine, _lobby, _router = _make_recording_session()
+    with server:
+        with CardyClient() as c1, CardyClient() as c2:
+            _start_two_player_game(server, c1, c2)
+            c1.send_action("foo", {"x": [1, {"y": 2}]})
+            _recv_until_type(c1, MessageType.STATE_UPDATE)
+            c2.send(MessageType.ACTION, {"action_type": "bar", "payload": None})
+            _recv_until_type(c2, MessageType.STATE_UPDATE)
+
+    foo, bar = engine.actions
+    assert (foo.player_id, foo.action_type) == ("player-1", "foo")
+    assert foo.payload == {"x": (1, {"y": 2})}
+    assert (bar.action_type, dict(bar.payload)) == ("bar", {})
 
 
 def test_action_bad_payloads_get_unicast_invalid_action_error() -> None:
     server, engine, _lobby, _router = _make_recording_session()
     bad_payloads: list[dict[str, Any]] = [
         {},
-        {"action_type": "dance", "payload": {}},
+        {"action_type": "", "payload": {}},
+        {"action_type": "  ", "payload": {}},
         {"action_type": 7, "payload": {}},
+        {"action_type": ["play"], "payload": {}},
         {"action_type": "play", "payload": "a1"},
-        {"action_type": "play", "payload": {}},
-        {"action_type": "play", "payload": {"card_ids": []}},
-        {"action_type": "play", "payload": {"card_ids": "a1"}},
-        {"action_type": "play", "payload": {"card_ids": ["a1", "a1"]}},
-        {"action_type": "play", "payload": {"card_ids": ["a1", "  "]}},
-        {"action_type": "play", "payload": {"card_ids": ["a1", 3]}},
+        {"action_type": "play", "payload": ["a1"]},
+        {"action_type": "play", "payload": []},
     ]
     with server:
         with CardyClient() as c1, CardyClient() as c2:
@@ -691,6 +705,40 @@ def test_action_bad_payloads_get_unicast_invalid_action_error() -> None:
                 assert err["code"] == "INVALID_ACTION", bad
             # Errors are unicast: the other client got nothing.
             assert c2.receive(timeout=0.1) is None
+    assert engine.actions == []
+
+
+@pytest.mark.parametrize("error", [TypeError, ValueError, KeyError, RecursionError])
+def test_engine_crash_on_odd_payload_gets_invalid_action_and_keeps_connection(
+    error: type[Exception],
+) -> None:
+    server, engine, _lobby, _router = _make_recording_session()
+
+    def explode(_action: Any) -> Any:
+        raise error("secret detail")
+
+    with server:
+        with CardyClient() as c1, CardyClient() as c2:
+            _start_two_player_game(server, c1, c2)
+            engine.handle_action = explode  # type: ignore[method-assign]
+            for _ in range(2):
+                c1.send_action("foo", {})
+                err = _recv_until_type(c1, MessageType.ERROR)
+                assert err["code"] == "INVALID_ACTION"
+                assert "secret" not in err["message"]
+            assert c2.receive(timeout=0.1) is None
+
+
+def test_action_payload_nested_too_deep_to_freeze_gets_invalid_action() -> None:
+    server, engine, _lobby, _router = _make_recording_session()
+    deep: list[Any] = []
+    for _ in range(700):
+        deep = [deep]
+    with server:
+        with CardyClient() as c1, CardyClient() as c2:
+            _start_two_player_game(server, c1, c2)
+            c1.send_action("foo", {"x": deep})
+            assert _recv_until_type(c1, MessageType.ERROR)["code"] == "INVALID_ACTION"
     assert engine.actions == []
 
 
