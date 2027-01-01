@@ -365,7 +365,13 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             assert u2["you"] == {
                 "player_id": "player-2",
                 "username": "Bob",
-                "hand": [wire_card("b1"), wire_card("b2")], "available_actions": [],
+                "hand": [wire_card("b1"), wire_card("b2")],
+                "available_actions": [
+                    {"action_type": "play", "label": "Play", "playable_card_ids": ["b1", "b2"],
+                     "min_cards": 1, "max_cards": 2, "params_schema": {}},
+                    {"action_type": "pass", "label": "Pass", "playable_card_ids": [],
+                     "min_cards": 0, "max_cards": 0, "params_schema": {}},
+                ],
             }
 
             assert u3["phase"] == "PLAYING"

@@ -287,6 +287,7 @@ def test_abrupt_so_linger_lobby_drop_promotes_host_and_keeps_server_alive() -> N
                 ],
                 "min_players": 2,
                 "max_players": 4,
+                "game_name": "epic25-integration",
             }
             assert lu_bob == expected_lobby
             assert lu_carol == expected_lobby
@@ -365,6 +366,12 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
                 "player_id": "player-2",
                 "username": "Bob",
                 "hand": [wire_card("b1"), wire_card("b2")],
+                "available_actions": [
+                    {"action_type": "play", "label": "Play", "playable_card_ids": ["b1", "b2"],
+                     "min_cards": 1, "max_cards": 2, "params_schema": {}},
+                    {"action_type": "pass", "label": "Pass", "playable_card_ids": [],
+                     "min_cards": 0, "max_cards": 0, "params_schema": {}},
+                ],
             }
             assert st_carol["phase"] == "PLAYING"
             assert st_carol["active_player_id"] == "player-2"
@@ -373,6 +380,7 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
                 "player_id": "player-3",
                 "username": "Carol",
                 "hand": [wire_card("c1"), wire_card("c2")],
+                "available_actions": [],
             }
             # Hand secrecy preserved
             assert "c1" not in json.dumps(st_bob)
