@@ -44,10 +44,6 @@ ALLOWLIST: dict[str, set[str]] = {
     # #136 makes the router and client generic.
     "networking/client.py": {"legacy-symbol"},
     "networking/router.py": {"legacy-symbol"},
-    # #137 makes the serializer canonical.
-    "networking/serializer.py": {"legacy-symbol"},
-    # #138 makes the console UI data-driven.
-    "ui/table_screen.py": {"card-attribute", "legacy-symbol"},
 }
 
 
