@@ -3,44 +3,44 @@
 import { renderCard } from "./cards.js";
 
 const LAYOUTS = ["stack", "facedown", "fan", "grid"];
-const topCardIds = new Map(); // zone name -> top card id, so only a new card moves
+const topCardIds = new Map(); // zone id -> top card id, so only a new card moves
 
-function title(name) {
-  return String(name).replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
+function div(className, text) {
+  const node = document.createElement("div");
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 
-export function renderZone(name, zone) {
-  const layout = LAYOUTS.includes(zone?.layout) ? zone.layout : "grid";
-  const node = document.createElement("div");
-  node.className = `zone zone-${layout}`;
-  node.dataset.zone = name;
-  node.dataset.layout = String(zone?.layout ?? layout);
+// A card edge showing from under the top card. Decoration only.
+function underCard() {
+  const node = div("pile-under");
+  node.setAttribute("aria-hidden", "true");
+  return node;
+}
 
-  let cards = Array.isArray(zone?.cards) ? zone.cards : [];
-  const count = Number.isInteger(zone?.count) ? zone.count : cards.length;
-  if (layout === "stack") {
-    const top = zone?.top_card ?? cards.at(-1);
-    cards = top ? [top] : [];
-    if (top && topCardIds.get(name) !== top.card_id) node.classList.add("slap-down");
-    topCardIds.set(name, top?.card_id);
-  }
-  // A face-down pile shows only its back, even if cards were sent.
-  if (layout === "facedown") cards = [];
-  node.classList.toggle("is-empty", layout === "facedown" ? count === 0 : cards.length === 0);
-  const drawn = cards.map((card) => renderCard(card));
-  if (layout === "fan" || layout === "grid") {
-    // Their own row, so the fan scrolls and the grid wraps without the count.
-    const row = document.createElement("div");
-    row.className = "zone-row";
-    row.append(...drawn);
-    node.append(row);
-  } else {
-    node.append(...drawn);
-  }
+export function renderZone(zone) {
+  const layout = LAYOUTS.includes(zone.layout) ? zone.layout : "grid";
+  const node = div(`zone zone-${layout}`);
+  node.dataset.zone = zone.zone_id;
+  node.dataset.layout = String(zone.layout);
 
-  const label = document.createElement("div");
-  label.className = "zone-count";
-  label.textContent = `${title(name)}: ${count}`;
-  node.append(label);
+  // A face-down pile shows only its back, even if a card was sent.
+  const faceDown = layout === "facedown";
+  const top = faceDown ? null : zone.top_card;
+  const pile = div("pile");
+  if (top) {
+    if (layout === "stack") {
+      // One card under the top one for two cards, two from three on.
+      for (let n = 1; n < Math.min(zone.count, 3); n += 1) pile.append(underCard());
+      if (topCardIds.get(zone.zone_id) !== top.card_id) node.classList.add("slap-down");
+    }
+    pile.append(renderCard(top));
+  } else if (!faceDown || zone.count === 0) {
+    pile.append(div("pile-empty", "Empty"));
+  }
+  topCardIds.set(zone.zone_id, top?.card_id);
+
+  node.append(div("zone-count", `${zone.label} [${zone.count}]`), pile);
   return node;
 }
