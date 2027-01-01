@@ -21,6 +21,7 @@ reports it for a removal that does not end the game.)
 
 from __future__ import annotations
 
+import logging
 import random
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -51,10 +52,12 @@ from cardy.interpreter.errors import (
     InterpreterError,
 )
 from cardy.interpreter.primitives import TurnPlan
-from cardy.interpreter.runtime import RuleInterpreter
+from cardy.interpreter.runtime import EffectRun, RuleInterpreter
 
 if TYPE_CHECKING:
     from cardy.engine.hooks import HookSet
+
+_log = logging.getLogger(__name__)
 
 
 def move_cards_to_table(
@@ -328,8 +331,14 @@ def _planned_player(state: GameState, acting_id: str, plan: TurnPlan) -> str:
 _DRAW_BLOCKS = ("draw_cards", "recycle_pile", "deal_to_pile")
 
 
-def refresh_view(state: GameState, interpreter: RuleInterpreter) -> GameState:
-    """Return *state* with ``public_state`` and ``available_actions`` computed."""
+def refresh_view(
+    state: GameState, interpreter: RuleInterpreter, *, strict: bool = True
+) -> GameState:
+    """Return *state* with ``public_state`` and ``available_actions`` computed.
+
+    With ``strict=False`` a ``public_state_view`` field that fails is ``None``
+    instead of raising.
+    """
     custom_state = state.custom_state
     if _mentions(interpreter.rules, ("tag", "skip_tagged"), ("passed",)):
         passed = tuple(p.player_id for p in state.players if "passed" in p.tags)
@@ -337,7 +346,7 @@ def refresh_view(state: GameState, interpreter: RuleInterpreter) -> GameState:
     return replace(
         state,
         custom_state=custom_state,
-        public_state=_public_state(state, interpreter),
+        public_state=_public_state(state, interpreter, strict),
         available_actions=_available_actions(state, interpreter),
     )
 
@@ -354,14 +363,22 @@ def _mentions(node: object, keys: tuple[str, ...], values: tuple[str, ...]) -> b
     return False
 
 
-def _public_state(state: GameState, interpreter: RuleInterpreter) -> dict:
+def _public_state(
+    state: GameState, interpreter: RuleInterpreter, strict: bool
+) -> dict:
     fields = {}
     for name, expression in interpreter.rules.get("public_state_view", {}).items():
         path = f"rules.public_state_view.{name}"
-        # No acting player is named, so no hand can be read.
-        value = interpreter.evaluate(expression, state, path=path)
-        if value is not None and not isinstance(value, (bool, int, str)):
-            raise EffectError("needs null, a bool, an int or a string", path=path)
+        try:
+            # No acting player is named, so no hand can be read.
+            value = interpreter.evaluate(expression, state, path=path)
+            if value is not None and not isinstance(value, (bool, int, str)):
+                raise EffectError("needs null, a bool, an int or a string", path=path)
+        except InterpreterError as error:
+            if strict:
+                raise
+            _log.warning("Public field left empty: %s", error)
+            value = None
         fields[name] = value
     draws = _mentions(interpreter.rules, ("do",), _DRAW_BLOCKS)
     return {
@@ -527,7 +544,12 @@ def check_end(state: GameState) -> GameState:
     return state
 
 
-def remove_player(state: GameState, player_id: str) -> GameState:
+def remove_player(
+    state: GameState,
+    player_id: str,
+    interpreter: RuleInterpreter | None = None,
+    rng: random.Random | None = None,
+) -> GameState:
     """Remove *player_id* from the game (called when a player disconnects).
 
     Raises ``PlayerNotFoundError`` if *player_id* is not in ``state.players``.
@@ -535,59 +557,119 @@ def remove_player(state: GameState, player_id: str) -> GameState:
 
     The player and their hand leave the game; their cards do not go back to
     the deck or onto the table. The seating order of the others is kept, and
-    ``turn_number`` does not change.
+    ``turn_number`` does not change. In a phase other than ``PLAYING`` nothing
+    else changes.
 
-    If ``state.phase`` is ``PLAYING``:
+    While ``PLAYING``, in this order:
 
-    1. If the removed player was the active player, the turn passes to the
-       player who sat right after them (wrapping to the first player).
-       Otherwise ``active_player_id`` is unchanged.
-    2. Apply ``check_end``. With fewer than 2 players left the game ends:
-       ``phase = FINISHED``, ``end_reason = "insufficient_players"``,
-       ``winner_id`` = the last remaining player (who stays in ``players``),
-       ``active_player_id = None``.
+    1. ``last_action`` is cleared if the removed player made it.
+    2. If they had to answer the open choice, it closes and its ``on_cancel``
+       runs.
+    3. If they were the active player, the turn goes to the next seat along
+       ``turn_direction``.
+    4. ``triggers.on_player_removed`` runs. A turn plan it sets is applied,
+       unless another player's choice is open.
+    5. ``check_end``, then ``public_state`` and ``available_actions``.
 
-    In any other phase only the player is removed; nothing else changes.
-
-    While ``PLAYING``, ``last_action`` is cleared if the removed player made
-    it. Otherwise it is kept.
+    A rule list that fails is logged and its changes are dropped. The removal
+    goes on. ``interpreter=None`` means ``RuleInterpreter(state.config)``.
+    *rng* advances only when the new state is returned.
     """
-    updated = _remove_generic(state, player_id)
+    seat = _player_index(state, player_id)
+    leaver = state.players[seat]
+    players = state.players[:seat] + state.players[seat + 1 :]
     if state.phase is not GamePhase.PLAYING:
-        return updated
-    updated = check_end(updated)
-    try:
-        return refresh_view(updated, RuleInterpreter(state.config))
-    except (InterpreterError, InvalidConfigError):
-        # A removal must never fail because of rules.
-        return replace(updated, available_actions=())
-
-
-def _remove_generic(state: GameState, player_id: str) -> GameState:
-    """Drop the player and fix ``active_player_id``; no end check."""
-    player_idx = _player_index(state, player_id)
-    new_players = state.players[:player_idx] + state.players[player_idx + 1 :]
-    if state.phase is not GamePhase.PLAYING:
-        return replace(state, players=new_players)
+        return replace(state, players=players)
+    if interpreter is None:
+        try:
+            interpreter = RuleInterpreter(state.config)
+        except InvalidConfigError as error:
+            # A removal must never fail because of rules.
+            _log.warning("Removing '%s' without rules: %s", player_id, error)
+    rule_set = {} if interpreter is None else interpreter.rules
 
     last_action = state.last_action
     if last_action is not None and last_action.player_id == player_id:
         # The record names a player who left the game, so drop it.
         last_action = None
-    if state.active_player_id == player_id:
-        new_active = (
-            new_players[player_idx % len(new_players)].player_id
-            if new_players
-            else None
-        )
-    else:
-        new_active = state.active_player_id
-    return replace(
-        state,
-        players=new_players,
-        active_player_id=new_active,
-        last_action=last_action,
+    run = EffectRun(
+        replace(state, players=players, last_action=last_action),
+        None,
+        random.Random() if rng is None else rng,
+        0,
     )
+    gap = (player_id, seat)
+
+    choice = state.pending_choice
+    if choice is not None and choice.player_id == player_id:
+        run = replace(run, state=replace(run.state, pending_choice=None))
+        run = _run_removal_rules(
+            interpreter,
+            rule_set.get("choices", {}).get(choice.choice_id, {}).get("on_cancel"),
+            run,
+            names={"player_id": player_id, "player": leaver},
+            removed_seat=gap,
+            path=f"rules.choices.{choice.choice_id}.on_cancel",
+        )
+
+    new = run.state
+    if new.active_player_id == player_id:
+        after_gap = seat if new.turn_direction >= 0 else seat - 1
+        active = players[after_gap % len(players)].player_id if players else None
+        run = replace(run, state=replace(new, active_player_id=active))
+
+    run = _run_removal_rules(
+        interpreter,
+        rule_set.get("triggers", {}).get("on_player_removed"),
+        run,
+        names={"removed_player_id": player_id, "removed_player": leaver},
+        removed_seat=gap,
+        path="rules.triggers.on_player_removed",
+    )
+    new = run.state
+    if (
+        run.plan is not None
+        and new.pending_choice is None
+        and new.active_player_id is not None
+    ):
+        active = _planned_player(new, new.active_player_id, run.plan)
+        new = replace(new, active_player_id=active)
+
+    new = check_end(new)
+    if interpreter is None:
+        new = replace(new, available_actions=())
+    else:
+        new = refresh_view(new, interpreter, strict=False)
+    if rng is not None:
+        rng.setstate(run.rng.getstate())
+    return new
+
+
+def _run_removal_rules(
+    interpreter: RuleInterpreter | None,
+    effects: Sequence[Mapping[str, object]] | None,
+    run: EffectRun,
+    *,
+    names: Mapping[str, object],
+    removed_seat: tuple[str, int],
+    path: str,
+) -> EffectRun:
+    """Run one rule list of a removal. If it fails, return *run* as it was."""
+    if not effects:
+        return run
+    try:
+        return interpreter.run(
+            effects,
+            run.state,
+            names=names,
+            rng=run.rng,
+            steps=run.steps,
+            removed_seat=removed_seat,
+            path=path,
+        )
+    except InterpreterError as error:
+        _log.warning("Dropped %s during a removal: %s", path, error)
+        return run
 
 
 # === OLD HOOK PATH (configs with "hooks"): delete this whole section in #135 ===
@@ -675,10 +757,37 @@ def with_hook_actions(state: GameState, hooks: HookSet) -> GameState:
     return replace(state, available_actions=tuple(found))
 
 
+def _remove_generic(state: GameState, player_id: str) -> GameState:
+    """Drop the player and fix ``active_player_id``; no end check."""
+    player_idx = _player_index(state, player_id)
+    new_players = state.players[:player_idx] + state.players[player_idx + 1 :]
+    if state.phase is not GamePhase.PLAYING:
+        return replace(state, players=new_players)
+
+    last_action = state.last_action
+    if last_action is not None and last_action.player_id == player_id:
+        # The record names a player who left the game, so drop it.
+        last_action = None
+    if state.active_player_id == player_id:
+        new_active = (
+            new_players[player_idx % len(new_players)].player_id
+            if new_players
+            else None
+        )
+    else:
+        new_active = state.active_player_id
+    return replace(
+        state,
+        players=new_players,
+        active_player_id=new_active,
+        last_action=last_action,
+    )
+
+
 def remove_player_with_hooks(
     state: GameState, player_id: str, hooks: HookSet
 ) -> GameState:
-    """Remove *player_id* like ``remove_player``, but through the hooks.
+    """Remove *player_id* from a game whose config has hooks.
 
     Order: the generic removal (without ``check_end``); then, only if the game
     is ``PLAYING``, ``hooks.on_player_removed(before, after, player_id)`` and
