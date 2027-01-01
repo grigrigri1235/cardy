@@ -573,10 +573,10 @@ def remove_player(
     While ``PLAYING``, in this order:
 
     1. ``last_action`` is cleared if the removed player made it.
-    2. If they had to answer the open choice, it closes and its ``on_cancel``
+    2. If they were the active player, the turn goes to the next seat along
+       ``turn_direction``, as it was before any rule of this removal.
+    3. If they had to answer the open choice, it closes and its ``on_cancel``
        runs.
-    3. If they were the active player, the turn goes to the next seat along
-       ``turn_direction``.
     4. ``triggers.on_player_removed`` runs. A turn plan it sets is applied,
        unless another player's choice is open.
     5. ``check_end``, then ``public_state`` and ``available_actions``.
@@ -602,8 +602,17 @@ def remove_player(
     if last_action is not None and last_action.player_id == player_id:
         # The record names a player who left the game, so drop it.
         last_action = None
+    active = state.active_player_id
+    if active == player_id:
+        after_gap = seat if state.turn_direction >= 0 else seat - 1
+        active = players[after_gap % len(players)].player_id if players else None
     run = EffectRun(
-        replace(state, players=players, last_action=last_action),
+        replace(
+            state,
+            players=players,
+            last_action=last_action,
+            active_player_id=active,
+        ),
         None,
         random.Random() if rng is None else rng,
         0,
@@ -621,12 +630,6 @@ def remove_player(
             removed_seat=gap,
             path=f"rules.choices.{choice.choice_id}.on_cancel",
         )
-
-    new = run.state
-    if new.active_player_id == player_id:
-        after_gap = seat if new.turn_direction >= 0 else seat - 1
-        active = players[after_gap % len(players)].player_id if players else None
-        run = replace(run, state=replace(new, active_player_id=active))
 
     run = _run_removal_rules(
         interpreter,
