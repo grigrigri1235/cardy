@@ -35,12 +35,6 @@ ALLOWLIST: dict[str, set[str]] = {
     "contracts/engine.py": {"legacy-symbol"},
     "contracts/hooks.py": {"game-name", "legacy-symbol"},
     "protocol/messages.py": {"legacy-symbol"},
-    # #133 replaces the engine pipeline that uses ACTION_PASS.
-    "engine/rules.py": {"legacy-symbol"},
-    # #135 deletes games/ and the Python hooks.
-    "games/president.py": {"game-name", "legacy-symbol"},
-    "engine/hooks.py": {"importlib"},
-    "engine/default_hooks.py": {"legacy-symbol"},
     # #136 makes the router and client generic.
     "networking/client.py": {"legacy-symbol"},
     "networking/router.py": {"legacy-symbol"},
