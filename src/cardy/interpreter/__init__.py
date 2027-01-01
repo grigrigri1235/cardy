@@ -1,4 +1,4 @@
-"""The rule expression language."""
+"""The rule expression language and the runner for rule effects."""
 
 from cardy.interpreter.errors import (
     EffectError,
@@ -15,6 +15,7 @@ from cardy.interpreter.evaluator import (
     limited_value,
 )
 from cardy.interpreter.parser import parse
+from cardy.interpreter.runtime import RuleInterpreter
 
 __all__ = [
     "MAX_VALUE_DEPTH",
@@ -25,6 +26,7 @@ __all__ = [
     "ExpressionSyntaxError",
     "InterpreterError",
     "LimitExceededError",
+    "RuleInterpreter",
     "evaluate",
     "limited_value",
     "parse",
