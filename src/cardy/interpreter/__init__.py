@@ -7,6 +7,7 @@ from cardy.interpreter.errors import (
     InterpreterError,
     LimitExceededError,
 )
+from cardy.interpreter.parser import parse
 
 __all__ = [
     "EffectError",
@@ -14,4 +15,5 @@ __all__ = [
     "ExpressionSyntaxError",
     "InterpreterError",
     "LimitExceededError",
+    "parse",
 ]
