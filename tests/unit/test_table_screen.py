@@ -1,10 +1,17 @@
-"""Unit tests for the minimal Windows console table screen (Issue #32)."""
+"""Unit tests for the minimal Windows console table screen (#32, #138)."""
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
 from typing import Any
 
-from cardy.contracts.engine import EngineResult, GamePhase, PlayCardAction
+import pytest
+
+from cardy.contracts.config import GameConfig
+from cardy.contracts.engine import EngineResult, GameAction, GamePhase
+from cardy.engine.adapter import make_engine
 from cardy.networking.serializer import serialize_game_over, serialize_state_for_player
 from cardy.ui.table_screen import (
     format_card_label,
@@ -26,6 +33,52 @@ from tests.doubles.fake_engine import (
     FakePlayer,
     FakeTable,
 )
+
+_CONFIGS = Path(__file__).resolve().parents[2] / "configs"
+
+
+def _zone(
+    zone_id: str,
+    label: str,
+    count: int,
+    *,
+    layout: str = "stack",
+    top_card: Any = None,
+) -> dict[str, Any]:
+    return {
+        "zone_id": zone_id,
+        "label": label,
+        "layout": layout,
+        "count": count,
+        "top_card": top_card,
+        "cards": [],
+    }
+
+
+def _field(key: str, label: str, value: Any) -> dict[str, Any]:
+    return {"key": key, "label": label, "value": value}
+
+
+def _simple(action_type: str, label: str) -> dict[str, Any]:
+    return {
+        "action_type": action_type,
+        "kind": "simple",
+        "label": label,
+        "style": "secondary",
+        "min_cards": None,
+        "max_cards": None,
+        "playable_card_ids": [],
+        "params_schema": None,
+        "choice_id": None,
+        "options": [],
+    }
+
+
+def _set_top_card(payload: dict[str, Any], card: Any) -> None:
+    payload["table"]["top_card"] = card
+    for zone in payload["zones"]:
+        if zone["zone_id"] == "table_pile":
+            zone["top_card"] = card
 
 
 def _sample_state_payload(
@@ -74,6 +127,14 @@ def _sample_state_payload(
             "top_card": {"card_id": top_card_id} if top_card_id is not None else None,
             "count": table_count,
         },
+        "zones": [
+            _zone(
+                "table_pile",
+                "Table Pile",
+                table_count,
+                top_card={"card_id": top_card_id} if top_card_id is not None else None,
+            )
+        ],
     }
 
 
@@ -316,7 +377,7 @@ def test_integration_with_real_serializer_and_fake_game_state() -> None:
     # Alice selects card #1 via resolve_card_selection and plays it
     selected_card = resolve_card_selection("1", extract_hand_card_ids(p1_payload))
     assert selected_card == "alice-c1"
-    after_alice = engine.handle_action(PlayCardAction(player_id="p1", card_id=selected_card))
+    after_alice = engine.handle_action(GameAction("p1", "play", {"card_ids": [selected_card]}))
 
     # Turn 2: Bob is now active, alice-c1 is on top of table
     p2_after_payload = serialize_state_for_player(after_alice.state, "p2")
@@ -350,164 +411,280 @@ def test_integration_with_real_serializer_and_fake_game_state() -> None:
     assert "Reason: empty_hand" in notice
 
 
-def test_format_card_label_rank_suit_and_fallbacks() -> None:
-    assert format_card_label({"card_id": "c1", "rank": "10", "suit": "spades"}) == "10S"
-    assert format_card_label({"card_id": "c2", "rank": "A", "suit": "hearts"}) == "AH"
-    assert format_card_label({"card_id": "card-001"}) == "card-001"
-    assert format_card_label({"card_id": "c3", "rank": "K"}) == "c3"
-    assert format_card_label({"card_id": "c4", "rank": 5, "suit": "clubs"}) == "c4"
+def _card(card_id: str, label: str, *badges: str) -> dict[str, Any]:
+    return {
+        "card_id": card_id,
+        "attributes": {"anything": "x"},
+        "display": {"short_label": label, "badge_pills": list(badges)},
+    }
 
 
-def test_format_table_screen_uses_rank_suit_labels_in_hand_and_top_card() -> None:
+def test_format_card_label_reads_display_and_falls_back() -> None:
+    assert format_card_label(_card("c1", "K\u2660")) == "K\u2660"
+    assert format_card_label({"card_id": "c2", "display": {"short_label": ""}}) == "c2"
+    assert format_card_label({"card_id": "c3", "attributes": {"a": "b"}}) == "c3"
+    assert format_card_label({}) == "(empty)"
+    assert format_card_label("bare") == "bare"
+
+
+def test_cards_show_display_labels_and_badges() -> None:
     payload = _sample_state_payload(hand_ids=["c1", "c2"])
-    payload["you"]["hand"] = [
-        {"card_id": "c1", "rank": "10", "suit": "spades"},
-        {"card_id": "c2", "rank": "Q", "suit": "diamonds"},
-    ]
-    payload["table"]["top_card"] = {"card_id": "c9", "rank": "3", "suit": "clubs"}
+    payload["you"]["hand"] = [_card("c1", "Red 5"), _card("c2", "Wild", "+4", "ANY")]
+    _set_top_card(payload, _card("c9", "Blue 3", "STOP"))
 
     rendered = format_table_screen(payload)
 
-    assert "  1. 10S" in rendered
-    assert "  2. QD" in rendered
-    assert "Top Card: 3C" in rendered
-    assert resolve_card_selection("2", extract_hand_card_ids(payload)) == "c2"
-    assert resolve_card_selection("c1", extract_hand_card_ids(payload)) == "c1"
+    assert "  1. Red 5\n" in rendered
+    assert "  2. Wild [+4] [ANY]" in rendered
+    assert "Top Card: Blue 3 [STOP]" in rendered
+    assert extract_hand_labels(payload) == ["Red 5", "Wild"]
+    assert resolve_card_selection("wild", ["c1", "c2"], extract_hand_labels(payload)) == "c2"
 
 
-def test_last_action_line_none_play_and_pass() -> None:
+def test_player_tags_are_shown_upper_case_in_order() -> None:
+    payload = _sample_state_payload(active_player_id="p2")
+    payload["players"][0]["tags"] = ["dealer"]
+    payload["players"][1]["tags"] = ["sat_out", "uno"]
+
+    rendered = format_table_screen(payload)
+
+    assert "  - Bob (p2): 3 card(s) [ACTIVE] [SAT OUT] [UNO]" in rendered
+    assert "Player: Alice (p1) | Phase: PLAYING [DEALER]" in rendered
+
+
+def test_last_action_line_uses_summary_and_card_labels() -> None:
     payload = _sample_state_payload()
-    assert "Last Action: (none)" in format_table_screen(payload)
-
-    payload["last_action"] = None
-    assert "Last Action: (none)" in format_table_screen(payload)
-
-    payload["last_action"] = {
-        "player_id": "p1",
-        "username": "Alice",
-        "action_type": "play",
-        "cards": [{"card_id": "c1", "rank": "10", "suit": "spades"}],
-    }
-    assert "Last Action: Alice played 10S" in format_table_screen(payload)
-
-    payload["last_action"]["cards"].append(
-        {"card_id": "c2", "rank": "J", "suit": "hearts"}
-    )
-    assert "Last Action: Alice played 10S, JH" in format_table_screen(payload)
-
     payload["last_action"] = {
         "player_id": "p2",
         "username": "Bob",
-        "action_type": "pass",
-        "cards": [],
-    }
-    assert "Last Action: Bob passed" in format_table_screen(payload)
-
-
-def test_last_action_line_sits_after_turn_line() -> None:
-    payload = _sample_state_payload()
-    lines = format_table_screen(payload).splitlines()
-    turn_idx = lines.index(">>> YOUR TURN <<<")
-    assert lines[turn_idx + 1] == "Last Action: (none)"
-
-
-def test_last_action_line_falls_back_to_player_name_lookup() -> None:
-    payload = _sample_state_payload()
-    payload["last_action"] = {"player_id": "p2", "action_type": "pass"}
-    assert "Last Action: Bob passed" in format_table_screen(payload)
-
-
-def test_passed_marker_shown_only_for_opponents_who_passed() -> None:
-    payload = _sample_state_payload(active_player_id="p1")
-    payload["players"][1]["has_passed"] = True
-    payload["players"][2]["has_passed"] = False
-    payload["players"][0]["has_passed"] = True  # local player: not listed
-
-    rendered = format_table_screen(payload)
-
-    assert "  - Bob (p2): 3 card(s) [PASSED]" in rendered
-    assert "  - Carol (p3): 1 card(s)" in rendered
-    assert "Carol (p3): 1 card(s) [PASSED]" not in rendered
-    assert rendered.count("[PASSED]") == 1
-
-
-def test_last_action_line_joins_several_mixed_cards() -> None:
-    payload = _sample_state_payload()
-    payload["last_action"] = {
-        "player_id": "p3",
-        "username": "Carol",
         "action_type": "play",
-        "cards": [
-            {"card_id": "c1", "rank": "9", "suit": "hearts"},
-            {"card_id": "blank-1"},
-            {"card_id": "c3", "rank": "9", "suit": "spades"},
+        "summary": "played",
+        "cards": [_card("c1", "K\u2660"), _card("c2", "Q\u2660")],
+        "details": {},
+    }
+    assert "Last Action: Bob played K\u2660, Q\u2660\n" in format_table_screen(payload)
+
+    payload["last_action"].update(action_type="draw", summary="drew a card", cards=[])
+    assert "Last Action: Bob drew a card\n" in format_table_screen(payload)
+
+    payload["last_action"] = {"player_id": "p2", "action_type": "knock", "summary": ""}
+    assert "Last Action: Bob knock\n" in format_table_screen(payload)
+
+
+def test_zones_public_state_and_actions() -> None:
+    payload = _sample_state_payload()
+    payload["zones"] = [
+        _zone("draw_pile", "Draw Pile", 12, layout="facedown"),
+        _zone("table_pile", "Table Pile", 7, top_card=_card("t", "Seven")),
+        _zone("market_row", "Bazaar", 3, layout="grid"),
+    ]
+    payload["public_state"] = {
+        "draw_pile_count": 12,
+        "turn_direction": -1,
+        "fields": [
+            _field("active_colour", "Active Colour", "red"),
+            _field("penalty", "Cards Owed", 0),
+            _field("unset", "Not Yet Set", None),
         ],
     }
-
-    assert "Last Action: Carol played 9H, blank-1, 9S" in format_table_screen(payload)
-
-
-def test_hand_and_top_card_mix_blank_and_attribute_cards() -> None:
-    payload = _sample_state_payload(hand_ids=["c1", "card-002", "c3"])
-    payload["you"]["hand"] = [
-        {"card_id": "c1", "rank": "A", "suit": "spades"},
-        {"card_id": "card-002"},
-        {"card_id": "c3", "rank": "2", "suit": "clubs"},
+    payload["you"]["available_actions"] = [
+        _simple("play", "Play"),
+        _simple("draw", "Draw a card"),
     ]
-    payload["table"]["top_card"] = {"card_id": "card-009"}
 
     rendered = format_table_screen(payload)
 
-    assert "  1. AS" in rendered
-    assert "  2. card-002" in rendered
-    assert "  3. 2C" in rendered
-    assert "Top Card: card-009" in rendered
-    hand_ids = extract_hand_card_ids(payload)
-    assert resolve_card_selection("2", hand_ids) == "card-002"
-    assert resolve_card_selection("card-002", hand_ids) == "card-002"
+    assert (
+        "Table Pile: 7 card(s) | Top Card: Seven\n"
+        "Draw Pile: 12 card(s)\n"
+        "Bazaar: 3 card(s)\n"
+        "Direction: <-\n"
+        "Active Colour: red\n"
+        "Cards Owed: 0\n"
+    ) in rendered
+    assert "Not Yet Set" not in rendered
+    assert "Actions:\n  play - Play\n  draw - Draw a card" in rendered
 
 
-def test_passed_markers_for_several_opponents_leave_local_line_unmarked() -> None:
-    payload = _sample_state_payload(local_id="p3", active_player_id="p3")
-    payload["players"][0]["has_passed"] = True
-    payload["players"][1]["has_passed"] = True
+def test_malformed_zones_fields_and_actions_are_skipped() -> None:
+    payload = _sample_state_payload()
+    payload["zones"] = [
+        None,
+        "junk_zone",
+        7,
+        {},
+        {"zone_id": "no_count", "label": "Countless"},
+        _zone("table_pile", "Table Pile", 2),
+        _zone("market_row", "Bazaar", 3),
+    ]
+    payload["public_state"] = {
+        "turn_direction": 1,
+        "fields": [
+            None,
+            "junk_field",
+            7,
+            {},
+            {"key": "no_value", "label": "Valueless"},
+            _field("mood", "Mood", "grim"),
+        ],
+    }
+    payload["you"]["available_actions"] = [
+        None,
+        "junk_action",
+        {},
+        _simple("hum", "Hum"),
+    ]
 
     rendered = format_table_screen(payload)
 
-    assert "Alice (p1): 2 card(s) [PASSED]" in rendered
-    assert "Bob (p2): 3 card(s) [PASSED]" in rendered
-    assert rendered.count("[PASSED]") == 2
+    for kept in ("Table Pile: 2 card(s)", "Bazaar: 3 card(s)", "Mood: grim"):
+        assert f"\n{kept}" in rendered
+    assert "Actions:\n  hum - Hum\n=" in rendered
+    for skipped in ("junk", "Countless", "Valueless", "no_value", "None"):
+        assert skipped not in rendered
 
 
-def test_resolve_card_selection_accepts_label_case_insensitively() -> None:
-    hand = [
-        {"card_id": "c-1", "rank": "10", "suit": "spades"},
-        {"card_id": "c-2", "rank": "K", "suit": "hearts"},
+@pytest.mark.parametrize("wrong", [None, "junk", 7, {"junk": {"count": 1}}])
+def test_zones_and_fields_that_are_no_list_are_ignored(wrong: Any) -> None:
+    payload = _sample_state_payload(table_count=4)
+    payload["zones"] = wrong
+    payload["public_state"] = {"turn_direction": 1, "fields": wrong}
+
+    rendered = format_table_screen(payload)
+
+    assert "Table Pile: 4 card(s)" in rendered
+    assert "Direction: ->\nOpponents:" in rendered
+    assert "junk" not in rendered.lower()
+
+
+def test_optional_parts_are_left_out_when_missing() -> None:
+    rendered = format_table_screen(_sample_state_payload())
+    for absent in ("Draw Pile", "Direction", "Actions:"):
+        assert absent not in rendered
+
+
+def test_open_choice_for_the_local_player_and_for_others() -> None:
+    payload = _sample_state_payload(active_player_id="p1")
+    payload["pending_choice"] = {
+        "choice_id": "c",
+        "player_id": "p2",
+        "prompt": "Pick one",
+        "options": [],
+    }
+    assert is_local_players_turn(payload) is False
+    rendered = format_table_screen(payload)
+    assert "Waiting for Bob: Pick one" in rendered
+    assert ">>> YOUR TURN <<<" not in rendered
+
+    payload["pending_choice"]["player_id"] = "p1"
+    payload["pending_choice"]["options"] = [
+        {"value": "a", "label": "Apple"},
+        {"value": "b", "label": "Banana"},
     ]
-    payload = {"you": {"hand": hand}}
-    ids = extract_hand_card_ids(payload)
-    labels = extract_hand_labels(payload)
-    assert labels == ["10S", "KH"]
-
-    assert resolve_card_selection("10S", ids, labels) == "c-1"
-    assert resolve_card_selection(" 10s ", ids, labels) == "c-1"
-    assert resolve_card_selection("kh", ids, labels) == "c-2"
-    assert resolve_card_selection("QH", ids, labels) is None
-    # Index and card_id still work with labels supplied
-    assert resolve_card_selection("2", ids, labels) == "c-2"
-    assert resolve_card_selection("c-1", ids, labels) == "c-1"
-    # Without labels, a label is not accepted
-    assert resolve_card_selection("10S", ids) is None
+    assert is_local_players_turn(payload) is True
+    assert "Pick one\n  1. Apple\n  2. Banana" in format_table_screen(payload)
 
 
-def test_resolve_card_selection_rejects_ambiguous_label_but_index_works() -> None:
-    ids = ["c-1", "c-2", "c-3"]
-    labels = ["10S", "10S", "KH"]
+def test_control_codes_from_the_message_never_reach_the_terminal() -> None:
+    bad = "x\x1b[2J\x07\x9b\u202e\r\ny\ud800"
+    payload = _sample_state_payload(phase=bad, hand_ids=["c1"])
+    payload["you"].update(username=bad, hand=[_card(bad, bad, bad)])
+    payload["you"]["available_actions"] = [_simple(bad, bad)]
+    payload["players"][1].update(username=bad, player_id=bad, tags=[bad])
+    _set_top_card(payload, {"card_id": bad})
+    payload["zones"].append(_zone(bad, bad, 1))
+    payload["public_state"] = {"turn_direction": 1, "fields": [_field(bad, bad, bad)]}
+    payload["last_action"] = {"username": bad, "summary": bad, "cards": [bad]}
+    payload["pending_choice"] = {
+        "player_id": "p1",
+        "prompt": bad,
+        "options": [{"value": "v", "label": bad}],
+    }
 
-    assert resolve_card_selection("10s", ids, labels) is None
-    assert is_ambiguous_card_label("10s", labels) is True
-    assert is_ambiguous_card_label("KH", labels) is False
-    assert is_ambiguous_card_label("QH", labels) is False
-    assert resolve_card_selection("2", ids, labels) == "c-2"
-    assert resolve_card_selection("c-1", ids, labels) == "c-1"
-    assert resolve_card_selection("kh", ids, labels) == "c-3"
+    texts = [
+        format_table_screen(payload),
+        format_card_label(_card("c", bad)),
+        format_error_notice({"code": bad, "message": bad}),
+        format_game_over_notice(
+            {"winner_id": bad, "winner_username": bad, "reason": bad}
+        ),
+    ]
+
+    for text in texts:
+        assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e\ud800]", text)
+
+
+def test_long_card_labels_are_shown_whole_and_can_be_typed() -> None:
+    stem = "Draw two cards and then give one of them to the player on your "
+    labels = [stem + "LEFT", stem + "RIGHT"]
+    payload = _sample_state_payload(hand_ids=["c1", "c2"])
+    payload["you"]["hand"] = [_card("c1", labels[0]), _card("c2", labels[1])]
+
+    rendered = format_table_screen(payload)
+
+    assert f"\n  1. {labels[0]}\n  2. {labels[1]}\n" in rendered
+    shown = extract_hand_labels(payload)
+    assert resolve_card_selection(labels[1], ["c1", "c2"], shown) == "c2"
+
+
+def test_long_player_name_is_shown_whole_on_one_line() -> None:
+    name = "Very long name " * 44
+    payload = _sample_state_payload()
+    payload["players"][1].update(username=name, tags=["napping"])
+
+    rendered = format_table_screen(payload)
+
+    assert f"\n  - {name.strip()} (p2): 3 card(s) [NAPPING]\n" in rendered
+
+
+def test_opponent_line_past_79_columns_is_not_broken() -> None:
+    name, player_id = "N" * 50, "i" * 19
+    payload = _sample_state_payload()
+    payload["players"][1].update(
+        username=name, player_id=player_id, tags=["napping"]
+    )
+
+    rendered = format_table_screen(payload)
+
+    assert f"\n  - {name} ({player_id}): 3 card(s) [NAPPING]\n" in rendered
+
+
+def test_other_long_server_texts_are_shown_whole() -> None:
+    long = "word " * 100 + "end"
+    payload = _sample_state_payload()
+    payload["last_action"] = {"username": "Bob", "summary": long}
+    payload["public_state"] = {"fields": [_field("note", "Note", long)]}
+    payload["you"]["available_actions"] = [_simple("play", long)]
+    payload["pending_choice"] = {
+        "player_id": "p1",
+        "prompt": long,
+        "options": [{"value": "v", "label": long}],
+    }
+
+    lines = format_table_screen(payload).split("\n")
+
+    for expected in (
+        f"Last Action: Bob {long}",
+        f"Note: {long}",
+        long,
+        f"  1. {long}",
+        f"  play - {long}",
+    ):
+        assert expected in lines
+    notice = format_game_over_notice({"winner_username": long, "reason": long})
+    assert f"Result: Winner is {long}." in notice.split("\n")
+    assert f"Reason: {long}" in notice.split("\n")
+
+
+@pytest.mark.parametrize("name", ["sample", "president"])
+def test_shipped_configs_render_from_the_real_state_message(name: str) -> None:
+    config = GameConfig.from_dict(json.loads((_CONFIGS / f"{name}.json").read_text()))
+    engine = make_engine(config)
+    state = engine.start_game([("p1", "Alice"), ("p2", "Bob")])
+    payload = serialize_state_for_player(state, state.active_player_id)
+
+    rendered = format_table_screen(payload)
+
+    assert ">>> YOUR TURN <<<" in rendered
+    first = payload["you"]["hand"][0]["display"]["short_label"]
+    assert f"  1. {first}" in rendered

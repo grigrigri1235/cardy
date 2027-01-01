@@ -40,7 +40,7 @@ def test_roundtrip_over_real_tcp_sockets(
     reader = FrameReader()
 
     msg1 = {"type": "JOIN", "payload": {"username": "שלום-Alice-🃏"}}
-    msg2 = {"type": "PLAY_CARD", "payload": {"card_id": "c-0-1"}}
+    msg2 = {"type": "ACTION", "payload": {"action_type": "play"}}
 
     send_message(client, msg1)
     send_message(client, msg2)

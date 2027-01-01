@@ -30,7 +30,8 @@ class StateBroadcaster:
     - Individualized ``STATE_UPDATE`` payloads per connected player via
       ``broadcast_state()`` so each player sees only their own hand and
       opponents' card counts.
-    - ``GAME_OVER`` to all joined connections via ``broadcast_game_over()``.
+    - The last ``STATE_UPDATE`` and then ``GAME_OVER`` to all joined
+      connections via ``broadcast_game_over()``.
     """
 
     def __init__(
@@ -122,11 +123,18 @@ class StateBroadcaster:
         result: EngineResult,
         state: GameStateProtocol | None = None,
     ) -> int:
-        """Push a ``GAME_OVER`` payload to all joined clients."""
+        """Send each player the last state, then ``GAME_OVER`` to all joined clients.
+
+        The state is *state*, or ``result.state`` without one. The return value
+        counts the ``GAME_OVER`` deliveries.
+        """
         if result is None:
             raise ValueError("result must not be None.")
 
         with self._lock:
+            last_state = state if state is not None else result.state
+            if last_state is not None:
+                self.broadcast_state(last_state)
             payload = serialize_game_over(result, state)
             if payload.get("winner_username") is None and payload.get("winner_id") is not None:
                 lobby_player = self._lobby.get_player(payload["winner_id"])

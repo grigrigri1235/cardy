@@ -7,7 +7,6 @@ from typing import Any
 import pytest
 
 from cardy.protocol.messages import (
-    PLAYER_FIELD_HAS_PASSED,
     STATE_FIELD_LAST_ACTION,
     MessageType,
     ProtocolMessageError,
@@ -22,7 +21,6 @@ from cardy.protocol.messages import (
     [
         (MessageType.JOIN, "JOIN"),
         (MessageType.START_GAME, "START_GAME"),
-        (MessageType.PLAY_CARD, "PLAY_CARD"),
         (MessageType.ACTION, "ACTION"),
         (MessageType.LEAVE, "LEAVE"),
         (MessageType.WELCOME, "WELCOME"),
@@ -110,11 +108,5 @@ def test_action_message_round_trip_play_and_pass() -> None:
     assert passed.payload == {"action_type": "pass", "payload": {}}
 
 
-def test_play_card_still_supported() -> None:
-    parsed = parse_message(make_message("PLAY_CARD", {"card_id": "card-001"}))
-    assert parsed.type is MessageType.PLAY_CARD
-
-
 def test_state_update_field_name_constants() -> None:
     assert STATE_FIELD_LAST_ACTION == "last_action"
-    assert PLAYER_FIELD_HAS_PASSED == "has_passed"

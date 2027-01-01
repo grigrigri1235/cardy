@@ -17,9 +17,9 @@ import pytest
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
     EngineResult,
+    GameAction,
     GamePhase,
     GameStateProtocol,
-    PlayCardAction,
 )
 from cardy.contracts.errors import EngineError, PlayerNotFoundError
 from cardy.networking.broadcaster import StateBroadcaster
@@ -37,6 +37,7 @@ from tests.doubles.fake_engine import (
     FakeHand,
     FakePlayer,
     FakeTable,
+    wire_card,
 )
 
 
@@ -251,6 +252,7 @@ def test_lobby_disconnect_direct_removes_player_promotes_host_and_broadcasts() -
                         ],
                         "min_players": 2,
                         "max_players": 4,
+                        "game_name": "disconnect-test",
                     }
                     assert msg_s1 == {"type": "LOBBY_UPDATE", "payload": expected_after_carol}
                     assert msg_s2 == {"type": "LOBBY_UPDATE", "payload": expected_after_carol}
@@ -274,6 +276,7 @@ def test_lobby_disconnect_direct_removes_player_promotes_host_and_broadcasts() -
                             ],
                             "min_players": 2,
                             "max_players": 4,
+                            "game_name": "disconnect-test",
                         },
                     }
 
@@ -297,6 +300,7 @@ def test_lobby_host_disconnect_with_host_token_does_not_promote_non_host() -> No
                 "players": [{"player_id": "player-2", "username": "Bob", "is_host": False}],
                 "min_players": 2,
                 "max_players": 4,
+                "game_name": "disconnect-test",
             }
             assert lobby.host_id is None
             bob_conn = server.get_connection_by_player("player-2")
@@ -352,8 +356,8 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             u3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
 
             expected_players = [
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "tags": []},
+                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "tags": []},
             ]
             assert u2["phase"] == "PLAYING"
             assert u2["active_player_id"] == "player-2"
@@ -361,7 +365,15 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             assert u2["you"] == {
                 "player_id": "player-2",
                 "username": "Bob",
-                "hand": [{"card_id": "b1"}, {"card_id": "b2"}],
+                "hand": [wire_card("b1"), wire_card("b2")],
+                "available_actions": [
+                    {"action_type": "play", "kind": "card_selection", "style": "primary",
+                     "choice_id": None, "options": [], "label": "Play Card", "playable_card_ids": ["b1", "b2"],
+                     "min_cards": 1, "max_cards": 2, "params_schema": None},
+                    {"action_type": "pass", "kind": "simple", "style": "secondary",
+                     "choice_id": None, "options": [], "label": "Pass", "playable_card_ids": [],
+                     "min_cards": None, "max_cards": None, "params_schema": None},
+                ],
             }
 
             assert u3["phase"] == "PLAYING"
@@ -370,7 +382,7 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             assert u3["you"] == {
                 "player_id": "player-3",
                 "username": "Carol",
-                "hand": [{"card_id": "c1"}, {"card_id": "c2"}],
+                "hand": [wire_card("c1"), wire_card("c2")], "available_actions": [],
             }
 
             # Verify hand secrecy
@@ -378,25 +390,25 @@ def test_midgame_active_player_disconnect_advances_turn_and_continues_play() -> 
             assert "b1" not in json.dumps(u3)
 
             # Remaining players continue playing normally: Carol out-of-turn fails, Bob plays -> Carol's turn
-            c3.send_play_card("c1")
+            c3.send_action("play", {"card_ids": ["c1"]})
             err = _recv_until_type(c3, MessageType.ERROR).payload
             assert err["code"] == "OUT_OF_TURN"
 
-            c2.send_play_card("b1")
+            c2.send_action("play", {"card_ids": ["b1"]})
             after_b1_c2 = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             after_b1_c3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_b1_c2["active_player_id"] == "player-3"
             assert after_b1_c3["active_player_id"] == "player-3"
-            assert after_b1_c2["table"]["top_card"] == {"card_id": "b1"}
-            assert after_b1_c3["you"]["hand"] == [{"card_id": "c1"}, {"card_id": "c2"}]
+            assert after_b1_c2["table"]["top_card"] == wire_card("b1")
+            assert after_b1_c3["you"]["hand"] == [wire_card("c1"), wire_card("c2")]
 
             # Carol plays next card -> turn returns to Bob
-            c3.send_play_card("c1")
+            c3.send_action("play", {"card_ids": ["c1"]})
             after_c1_c2 = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             after_c1_c3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_c1_c2["active_player_id"] == "player-2"
             assert after_c1_c3["active_player_id"] == "player-2"
-            assert after_c1_c3["table"]["top_card"] == {"card_id": "c1"}
+            assert after_c1_c3["table"]["top_card"] == wire_card("c1")
 
 
 def test_midgame_non_active_player_disconnect_preserves_active_turn_and_continues() -> None:
@@ -440,22 +452,22 @@ def test_midgame_non_active_player_disconnect_preserves_active_turn_and_continue
             for u in (u1, u3):
                 assert u["active_player_id"] == "player-1"
                 assert u["players"] == [
-                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True, "has_passed": False},
-                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
+                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": True, "tags": []},
+                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "tags": []},
                 ]
 
             # Alice plays her cards and wins the game cleanly with Carol remaining
-            c1.send_play_card("a1")
+            c1.send_action("play", {"card_ids": ["a1"]})
             next_u1 = _recv_until_type(c1, MessageType.STATE_UPDATE).payload
             next_u3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert next_u1["active_player_id"] == "player-3"
             assert next_u3["active_player_id"] == "player-3"
 
-            c3.send_play_card("c1")
+            c3.send_action("play", {"card_ids": ["c1"]})
             assert _recv_until_type(c1, MessageType.STATE_UPDATE).payload["active_player_id"] == "player-1"
             _recv_until_type(c3, MessageType.STATE_UPDATE)
 
-            c1.send_play_card("a2")
+            c1.send_action("play", {"card_ids": ["a2"]})
             go1 = _recv_until_type(c1, MessageType.GAME_OVER).payload
             go3 = _recv_until_type(c3, MessageType.GAME_OVER).payload
             assert go1["winner_id"] == "player-1"
@@ -659,7 +671,7 @@ def test_engine_error_and_player_not_found_resilience_in_remove_player() -> None
         def start_game(self, players: Any) -> GameStateProtocol:
             raise NotImplementedError
 
-        def handle_action(self, action: PlayCardAction) -> EngineResult:
+        def handle_action(self, action: GameAction) -> EngineResult:
             raise NotImplementedError
 
         def remove_player(self, player_id: str) -> EngineResult:
@@ -728,8 +740,8 @@ def test_remove_player_helper_across_lobby_playing_and_finished() -> None:
             res1 = coordinator.remove_player("player-3")
             assert res1 is not None and res1.game_over is False
             assert _recv_until_type(c1, MessageType.STATE_UPDATE).payload["players"] == [
-                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": True, "has_passed": False},
-                {"player_id": "player-2", "username": "Bob", "card_count": 1, "is_active": False, "has_passed": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 1, "is_active": True, "tags": []},
+                {"player_id": "player-2", "username": "Bob", "card_count": 1, "is_active": False, "tags": []},
             ]
             assert _recv_until_type(c2, MessageType.STATE_UPDATE).payload["active_player_id"] == "player-1"
 

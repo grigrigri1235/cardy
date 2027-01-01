@@ -23,7 +23,12 @@ from typing import Any
 
 import cardy.networking as networking
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import EngineResult, GamePhase, GameStateProtocol, PlayCardAction
+from cardy.contracts.engine import (
+    EngineResult,
+    GameAction,
+    GamePhase,
+    GameStateProtocol,
+)
 from cardy.networking import (
     CardyClient,
     CardyServer,
@@ -38,7 +43,7 @@ from cardy.networking import (
 )
 from cardy.protocol.framing import FrameReader, send_message
 from cardy.protocol.messages import MessageType, WireMessage, make_message
-from tests.doubles.fake_engine import FakeGameEngine
+from tests.doubles.fake_engine import FakeGameEngine, wire_card
 
 
 def _wait_until(
@@ -107,7 +112,7 @@ class _SpyEngine:
     def __init__(self, inner: FakeGameEngine) -> None:
         self._inner = inner
         self.removed_players: list[str] = []
-        self.handled_actions: list[PlayCardAction] = []
+        self.handled_actions: list[GameAction] = []
         self._active_calls = 0
         self.max_concurrent_calls = 0
         self._guard = threading.Lock()
@@ -129,7 +134,7 @@ class _SpyEngine:
         finally:
             self._exit()
 
-    def handle_action(self, action: PlayCardAction) -> EngineResult:
+    def handle_action(self, action: GameAction) -> EngineResult:
         self._enter()
         try:
             self.handled_actions.append(action)
@@ -287,6 +292,7 @@ def test_abrupt_so_linger_lobby_drop_promotes_host_and_keeps_server_alive() -> N
                 ],
                 "min_players": 2,
                 "max_players": 4,
+                "game_name": "epic25-integration",
             }
             assert lu_bob == expected_lobby
             assert lu_carol == expected_lobby
@@ -355,8 +361,8 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
             st_bob = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             st_carol = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             expected_players = [
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "tags": []},
+                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "tags": []},
             ]
             assert st_bob["phase"] == "PLAYING"
             assert st_bob["active_player_id"] == "player-2"
@@ -364,7 +370,15 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
             assert st_bob["you"] == {
                 "player_id": "player-2",
                 "username": "Bob",
-                "hand": [{"card_id": "b1"}, {"card_id": "b2"}],
+                "hand": [wire_card("b1"), wire_card("b2")],
+                "available_actions": [
+                    {"action_type": "play", "kind": "card_selection", "style": "primary",
+                     "choice_id": None, "options": [], "label": "Play Card", "playable_card_ids": ["b1", "b2"],
+                     "min_cards": 1, "max_cards": 2, "params_schema": None},
+                    {"action_type": "pass", "kind": "simple", "style": "secondary",
+                     "choice_id": None, "options": [], "label": "Pass", "playable_card_ids": [],
+                     "min_cards": None, "max_cards": None, "params_schema": None},
+                ],
             }
             assert st_carol["phase"] == "PLAYING"
             assert st_carol["active_player_id"] == "player-2"
@@ -372,30 +386,31 @@ def test_midgame_so_linger_drop_and_second_disconnect_forfeit_close() -> None:
             assert st_carol["you"] == {
                 "player_id": "player-3",
                 "username": "Carol",
-                "hand": [{"card_id": "c1"}, {"card_id": "c2"}],
+                "hand": [wire_card("c1"), wire_card("c2")],
+                "available_actions": [],
             }
             # Hand secrecy preserved
             assert "c1" not in json.dumps(st_bob)
             assert "b1" not in json.dumps(st_carol)
 
             # 2. Remaining 2 players continue playing valid moves (and out-of-turn error works)
-            c3.send_play_card("c1")
+            c3.send_action("play", {"card_ids": ["c1"]})
             err = _recv_until_type(c3, MessageType.ERROR).payload
             assert err["code"] == "OUT_OF_TURN"
 
-            c2.send_play_card("b1")
+            c2.send_action("play", {"card_ids": ["b1"]})
             after_b1_bob = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             after_b1_carol = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_b1_bob["active_player_id"] == "player-3"
             assert after_b1_carol["active_player_id"] == "player-3"
-            assert after_b1_bob["table"]["top_card"] == {"card_id": "b1"}
+            assert after_b1_bob["table"]["top_card"] == wire_card("b1")
 
-            c3.send_play_card("c1")
+            c3.send_action("play", {"card_ids": ["c1"]})
             after_c1_bob = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             after_c1_carol = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
             assert after_c1_bob["active_player_id"] == "player-2"
             assert after_c1_carol["active_player_id"] == "player-2"
-            assert after_c1_carol["table"]["top_card"] == {"card_id": "c1"}
+            assert after_c1_carol["table"]["top_card"] == wire_card("c1")
 
             # 3. Second disconnect drops below 2 players -> forfeit GAME_OVER + CLOSE shutdown
             assert c2._sock is not None
@@ -459,7 +474,7 @@ def test_normal_win_game_over_and_clean_close_via_router_defaults() -> None:
             _recv_until_type(c1, MessageType.STATE_UPDATE)
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
-            c1.send_play_card("win-a")
+            c1.send_action("play", {"card_ids": ["win-a"]})
             expected_go = {
                 "phase": "FINISHED",
                 "reason": "empty_hand",
@@ -519,7 +534,7 @@ def test_multi_round_reset_mode_reuses_same_server_across_win_and_forfeit() -> N
     assert router.disconnect_coordinator is not None
 
     with server:
-        # Round 1: Normal winning PLAY_CARD -> GAME_OVER -> RESET
+        # Round 1: Normal winning ACTION -> GAME_OVER -> RESET
         with CardyClient() as c1, CardyClient() as c2:
             c1.connect(server.host, server.port, "Alice")
             c2.connect(server.host, server.port, "Bob")
@@ -529,7 +544,7 @@ def test_multi_round_reset_mode_reuses_same_server_across_win_and_forfeit() -> N
             c1.send_start_game()
             s1 = _recv_until_type(c1, MessageType.STATE_UPDATE).payload
             _recv_until_type(c2, MessageType.STATE_UPDATE)
-            c1.send_play_card(s1["you"]["hand"][0]["card_id"])
+            c1.send_action("play", {"card_ids": [s1["you"]["hand"][0]["card_id"]]})
 
             go1 = _recv_until_type(c1, MessageType.GAME_OVER).payload
             go2 = _recv_until_type(c2, MessageType.GAME_OVER).payload
@@ -583,7 +598,7 @@ def test_multi_round_reset_mode_reuses_same_server_across_win_and_forfeit() -> N
             c5.send_start_game()
             s5 = _recv_until_type(c5, MessageType.STATE_UPDATE).payload
             _recv_until_type(c6, MessageType.STATE_UPDATE)
-            c5.send_play_card(s5["you"]["hand"][0]["card_id"])
+            c5.send_action("play", {"card_ids": [s5["you"]["hand"][0]["card_id"]]})
 
             go5 = _recv_until_type(c5, MessageType.GAME_OVER).payload
             go6 = _recv_until_type(c6, MessageType.GAME_OVER).payload
@@ -595,8 +610,8 @@ def test_multi_round_reset_mode_reuses_same_server_across_win_and_forfeit() -> N
     assert _wait_until(lambda: len(_active_cardy_threads()) == 0)
 
 
-def test_router_serializes_play_card_vs_disconnect() -> None:
-    """Verify router._lock serializes PLAY_CARD vs DisconnectCoordinator.remove_player."""
+def test_router_serializes_play_action_vs_disconnect() -> None:
+    """Verify router._lock serializes ACTION vs DisconnectCoordinator.remove_player."""
     hands = {
         "player-1": ["a1", "a2"],
         "player-2": ["b1", "b2"],
@@ -625,12 +640,12 @@ def test_router_serializes_play_card_vs_disconnect() -> None:
             _recv_until_type(c2, MessageType.STATE_UPDATE)
             _recv_until_type(c3, MessageType.STATE_UPDATE)
 
-            # Concurrently issue PLAY_CARD from Alice and drop Carol via RST
+            # Concurrently issue ACTION from Alice and drop Carol via RST
             barrier = threading.Barrier(2)
 
             def _play() -> None:
                 barrier.wait(timeout=3.0)
-                c1.send_play_card("a1")
+                c1.send_action("play", {"card_ids": ["a1"]})
 
             def _drop() -> None:
                 barrier.wait(timeout=3.0)

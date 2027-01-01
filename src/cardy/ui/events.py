@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import math
 import time
+import unicodedata
 from typing import Any
 
 from cardy.networking.client import CardyClient, ClientError, ConnectionClosedError
@@ -25,7 +26,8 @@ InputFn = Callable[[str], str]
 OutputFn = Callable[[str], Any]
 
 _QUIT_COMMANDS = frozenset({"q", "quit"})
-_PASS_COMMAND = "pass"
+_TRUE_WORDS = frozenset({"y", "yes", "true"})
+_FALSE_WORDS = frozenset({"n", "no", "false"})
 
 
 def _validate_receive_timeout(receive_timeout: Any) -> float:
@@ -82,6 +84,114 @@ def _synthesize_game_over_from_state(state_payload: Mapping[str, Any]) -> dict[s
         "winner_id": winner_id,
         "winner_username": winner_username,
     }
+
+
+def _clean(value: Any) -> str:
+    """Server text as one line without control or text-reordering characters."""
+    return "".join(
+        " " if char in "\t\n\r" else char
+        for char in str(value)
+        if char in "\t\n\r"
+        or unicodedata.category(char) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+    ).strip()
+
+
+class _Interrupted(Exception):
+    """Input no longer applies: the session ends, or the table is redrawn."""
+
+    def __init__(self, result: GameSessionUIResult | None = None) -> None:
+        super().__init__()
+        self.result = result
+
+
+def _pending_choice(state: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    choice = state.get("pending_choice")
+    return choice if isinstance(choice, Mapping) else None
+
+
+def _available_actions(state: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    you = state.get("you")
+    actions = you.get("available_actions") if isinstance(you, Mapping) else None
+    if not isinstance(actions, Sequence):
+        return []
+    return [
+        a for a in actions if isinstance(a, Mapping) and isinstance(a.get("action_type"), str)
+    ]
+
+
+def _card_count(action: Mapping[str, Any], key: str) -> int:
+    """``min_cards`` or ``max_cards``; ``0`` when it is null."""
+    value = action.get(key)
+    return value if isinstance(value, int) else 0
+
+
+def _match_action(
+    text: str, actions: Sequence[Mapping[str, Any]]
+) -> tuple[Mapping[str, Any] | None, str]:
+    """Split *text* into a listed action (by type or label) and the rest."""
+    wanted = text.casefold()
+    names = [
+        (_clean(action[key]).casefold(), action)
+        for key in ("action_type", "label")
+        for action in actions
+        if isinstance(action.get(key), str) and action[key]
+    ]
+    for name, action in names:
+        if wanted == name:
+            return action, ""
+    # Longest name first, since one name may start another.
+    for name, action in sorted(names, key=lambda item: -len(item[0])):
+        if wanted.startswith(f"{name} "):
+            return action, text[len(name) :].strip()
+    return None, ""
+
+
+def _match_cards(
+    text: str, card_ids: Sequence[str], labels: Sequence[str]
+) -> list[str] | None:
+    """Card ids for one card, or several split by commas; ``None`` if any is wrong."""
+    single = resolve_card_selection(text, card_ids, labels)
+    if single is not None:
+        return [single]
+    chosen = [resolve_card_selection(part, card_ids, labels) for part in text.split(",")]
+    if None in chosen or len(set(chosen)) != len(chosen):
+        return None
+    return chosen
+
+
+def _match_option(text: str, options: Sequence[Mapping[str, Any]]) -> str | None:
+    """The value of the option named by number, value or label."""
+    if text.isascii() and text.isdigit() and 1 <= int(text) <= len(options):
+        return options[int(text) - 1].get("value")
+    for key in ("value", "label"):
+        matches = [
+            o for o in options if _clean(o.get(key, "")).casefold() == text.casefold()
+        ]
+        if len(matches) == 1:
+            return matches[0].get("value")
+    return None
+
+
+def _parse_parameter(text: str, schema: Mapping[str, Any]) -> Any:
+    """The typed value of a parameter, or ``None`` if *text* does not fit."""
+    kind = schema.get("type")
+    if kind == "integer":
+        try:
+            number = int(text)
+        except ValueError:
+            return None
+        low, high = schema.get("min"), schema.get("max")
+        if (low is not None and number < low) or (high is not None and number > high):
+            return None
+        return number
+    if kind == "boolean":
+        word = text.casefold()
+        if word in _TRUE_WORDS:
+            return True
+        return False if word in _FALSE_WORDS else None
+    if kind == "option":
+        return _match_option(text, schema.get("options") or [])
+    return text or None
 
 
 @dataclass(slots=True)
@@ -240,118 +350,187 @@ class TableEventController:
             local_player_id=self._client.player_id,
             output_fn=self._output_fn,
         )
-        hand_card_ids = extract_hand_card_ids(self._current_state)
-        hand_labels = extract_hand_labels(self._current_state)
+        try:
+            while True:
+                choice = _pending_choice(self._current_state)
+                if choice is not None:
+                    action_type, payload = "choose", self._ask_choice(choice)
+                else:
+                    move = self._ask_move()
+                    if move is None:
+                        continue
+                    action_type, payload = move
 
-        while True:
-            if hand_card_ids:
-                prompt = (
-                    f"Select a card to play (1-{len(hand_card_ids)}, label or card_id), "
-                    "'pass', or 'q' to quit: "
-                )
-            else:
-                prompt = "No cards in hand (enter 'pass' or 'q' to quit): "
+                try:
+                    self._client.send_action(action_type, payload)
+                except ConnectionClosedError:
+                    closed_outcome, state_updated = self._consume_drained_messages(
+                        self._drain_queued_messages(allow_receive_fallback=True)
+                    )
+                    if closed_outcome is not None:
+                        return closed_outcome
+                    if state_updated and _is_finished_phase(self._current_state):
+                        return self._handle_finished_state()
+                    self._output_fn("Disconnected from server.")
+                    return GameSessionUIResult(
+                        last_state=self._current_state,
+                        disconnected=True,
+                    )
+                except ClientError as exc:
+                    err_outcome, state_updated = self._consume_drained_messages(
+                        self._drain_queued_messages(allow_receive_fallback=False)
+                    )
+                    if err_outcome is not None:
+                        return err_outcome
+                    if state_updated:
+                        if _is_finished_phase(self._current_state):
+                            return self._handle_finished_state()
+                        return None
+                    self._output_fn(f"Failed to send card selection: {_clean(exc)}")
+                    continue
 
-            try:
-                raw_choice = self._input_fn(prompt)
-            except KeyboardInterrupt:
-                self._output_fn("\nExiting table session.")
-                return GameSessionUIResult(
-                    last_state=self._current_state,
-                    quit_requested=True,
-                )
-            except EOFError:
-                eof_outcome, state_updated = self._consume_drained_messages(
-                    self._drain_queued_messages(allow_receive_fallback=False)
-                )
-                if eof_outcome is not None:
-                    return eof_outcome
-                if state_updated and _is_finished_phase(self._current_state):
-                    return self._handle_finished_state()
-                self._output_fn("\nExiting table session.")
-                return GameSessionUIResult(
-                    last_state=self._current_state,
-                    quit_requested=True,
-                )
+                return self._await_post_play_response()
+        except _Interrupted as stop:
+            return stop.result
 
-            if not isinstance(raw_choice, str):
-                raw_choice = str(raw_choice)
-            cleaned = raw_choice.strip()
-
-            pre_send_outcome, state_updated = self._consume_drained_messages(
+    def _ask(self, prompt: str) -> str:
+        """Read one answer; raise ``_Interrupted`` if it must not be acted on."""
+        quit_result = GameSessionUIResult(
+            last_state=self._current_state, quit_requested=True
+        )
+        try:
+            raw = self._input_fn(prompt)
+        except KeyboardInterrupt:
+            self._output_fn("\nExiting table session.")
+            raise _Interrupted(quit_result) from None
+        except EOFError:
+            outcome, state_updated = self._consume_drained_messages(
                 self._drain_queued_messages(allow_receive_fallback=False)
             )
-            if pre_send_outcome is not None:
-                return pre_send_outcome
+            if outcome is not None:
+                raise _Interrupted(outcome) from None
             if state_updated and _is_finished_phase(self._current_state):
-                return self._handle_finished_state()
+                raise _Interrupted(self._handle_finished_state()) from None
+            self._output_fn("\nExiting table session.")
+            quit_result.last_state = self._current_state
+            raise _Interrupted(quit_result) from None
 
-            if cleaned.lower() in _QUIT_COMMANDS:
-                self._output_fn("Exiting table session.")
-                return GameSessionUIResult(
-                    last_state=self._current_state,
-                    quit_requested=True,
-                )
+        cleaned = str(raw).strip()
+        outcome, state_updated = self._consume_drained_messages(
+            self._drain_queued_messages(allow_receive_fallback=False)
+        )
+        if outcome is not None:
+            raise _Interrupted(outcome)
+        if state_updated and _is_finished_phase(self._current_state):
+            raise _Interrupted(self._handle_finished_state())
+        if cleaned.lower() in _QUIT_COMMANDS:
+            self._output_fn("Exiting table session.")
+            quit_result.last_state = self._current_state
+            raise _Interrupted(quit_result)
+        if state_updated:
+            # The answer was typed for an old table: drop it and redraw.
+            raise _Interrupted()
+        return cleaned
 
-            if state_updated:
-                return None
+    def _ask_choice(self, choice: Mapping[str, Any]) -> dict[str, Any]:
+        options = list(choice.get("options") or [])
+        prompt = f"Choose (1-{len(options)}, value or label), or 'q' to quit: "
+        while True:
+            answer = self._ask(prompt)
+            value = _match_option(answer, options)
+            if value is not None:
+                return {"choice_id": choice.get("choice_id"), "value": value}
+            self._output_fn(f"Invalid choice {answer!r}. Enter an option or 'q' to quit.")
 
-            is_pass = cleaned.lower() == _PASS_COMMAND
-            selected_card_id = (
-                None if is_pass else resolve_card_selection(raw_choice, hand_card_ids, hand_labels)
+    def _ask_move(self) -> tuple[str, dict[str, Any]] | None:
+        """Read one command; ``None`` after a hint, when nothing is to be sent."""
+        assert self._current_state is not None
+        actions = _available_actions(self._current_state)
+        card_ids = extract_hand_card_ids(self._current_state)
+        labels = extract_hand_labels(self._current_state)
+        card_actions = [a for a in actions if a.get("kind") == "card_selection"]
+        names = "".join(f"{a['action_type']!r}, " for a in actions)
+
+        if card_ids and card_actions:
+            prompt = (
+                f"Select a card to play (1-{len(card_ids)}, label or card_id), "
+                f"{names}or 'q' to quit: "
             )
-            if not is_pass and selected_card_id is None:
-                if is_ambiguous_card_label(cleaned, hand_labels):
-                    self._output_fn(
-                        f"Card label {cleaned!r} is ambiguous (more than one "
-                        "card in your hand has it). Use the card number "
-                        "or card_id instead."
-                    )
-                elif hand_card_ids:
-                    self._output_fn(
-                        f"Invalid card selection {cleaned!r}. "
-                        f"Enter 1-{len(hand_card_ids)}, a card label, a valid card_id, 'pass', "
-                        "or 'q' to quit."
-                    )
-                else:
-                    self._output_fn(
-                        "Invalid selection — no playable cards in hand. "
-                        "Enter 'pass' or 'q' to quit."
-                    )
-                continue
+        elif not card_ids:
+            prompt = f"No cards in hand (enter {names}or 'q' to quit): "
+        else:
+            prompt = f"Enter {names}or 'q' to quit: "
+        text = self._ask(prompt)
 
-            try:
-                if selected_card_id is None:
-                    self._client.send_pass()
-                else:
-                    self._client.send_play([selected_card_id])
-            except ConnectionClosedError:
-                closed_outcome, state_updated = self._consume_drained_messages(
-                    self._drain_queued_messages(allow_receive_fallback=True)
-                )
-                if closed_outcome is not None:
-                    return closed_outcome
-                if state_updated and _is_finished_phase(self._current_state):
-                    return self._handle_finished_state()
-                self._output_fn("Disconnected from server.")
-                return GameSessionUIResult(
-                    last_state=self._current_state,
-                    disconnected=True,
-                )
-            except ClientError as exc:
-                err_outcome, state_updated = self._consume_drained_messages(
-                    self._drain_queued_messages(allow_receive_fallback=False)
-                )
-                if err_outcome is not None:
-                    return err_outcome
-                if state_updated:
-                    if _is_finished_phase(self._current_state):
-                        return self._handle_finished_state()
+        cards = _match_cards(text, card_ids, labels)
+        if cards is not None and card_actions:
+            action = next(
+                (
+                    a
+                    for a in card_actions
+                    if _card_count(a, "min_cards")
+                    <= len(cards)
+                    <= _card_count(a, "max_cards")
+                    and set(cards) <= set(a.get("playable_card_ids", ()))
+                ),
+                card_actions[0],
+            )
+        else:
+            action, rest = _match_action(text, actions)
+            if action is None:
+                self._hint(text, text.split(","), labels, names)
+                return None
+            cards = []
+            if not rest and action in card_actions and _card_count(action, "min_cards"):
+                rest = self._ask(f"Cards for {_clean(action.get('label'))} (or 'q' to quit): ")
+                if not rest:
+                    self._hint(rest, [], labels, names)
                     return None
-                self._output_fn(f"Failed to send card selection: {exc}")
-                continue
+            if rest:
+                cards = _match_cards(rest, card_ids, labels)
+                if cards is None or action not in card_actions:
+                    self._hint(rest, rest.split(","), labels, names)
+                    return None
 
-            return self._await_post_play_response()
+        payload: dict[str, Any] = {"card_ids": cards} if cards else {}
+        payload.update(self._ask_parameters(action))
+        return action["action_type"], payload
+
+    def _hint(
+        self, text: str, parts: Sequence[str], labels: Sequence[str], names: str
+    ) -> None:
+        for part in parts:
+            if is_ambiguous_card_label(part, labels):
+                self._output_fn(
+                    f"Card label {part.strip()!r} is ambiguous (more than one "
+                    "card in your hand has it). Use the card number "
+                    "or card_id instead."
+                )
+                return
+        self._output_fn(
+            f"Invalid card selection {text!r}. Enter cards (number, label or card_id, "
+            f"split by commas), {names}or 'q' to quit."
+        )
+
+    def _ask_parameters(self, action: Mapping[str, Any]) -> dict[str, Any]:
+        values: dict[str, Any] = {}
+        for name, schema in (action.get("params_schema") or {}).items():
+            if not schema.get("required", True):
+                continue
+            label = _clean(schema.get("label") or name)
+            options = schema.get("options") or []
+            if schema.get("type") == "option":
+                for number, option in enumerate(options, start=1):
+                    self._output_fn(f"  {number}. {_clean(option.get('label'))}")
+            hint = " (y/n)" if schema.get("type") == "boolean" else ""
+            while True:
+                answer = self._ask(f"{label}{hint}: ")
+                value = _parse_parameter(answer, schema)
+                if value is not None:
+                    values[name] = value
+                    break
+                self._output_fn(f"Invalid value {answer!r} for {label}.")
+        return values
 
     def _await_post_play_response(self) -> GameSessionUIResult | None:
         while True:

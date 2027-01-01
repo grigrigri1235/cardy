@@ -7,220 +7,47 @@
   "end_condition": "empty_hand",
   "max_turns": null,
   "shuffle_seed": null,
-  "deck": [
-    {
-      "rank": "2",
-      "suit": "clubs"
+  "deck": { "groups":[{ "cartesian":{ "suit":["clubs","diamonds","hearts","spades"],
+    "rank":["2","3","4","5","6","7","8","9","10","J","Q","K","A"] }, "copies":1 }] },
+  "card_display": { "corner_template":"{rank}", "center_template":"{suit}", "short_template":"{rank}{suit}", "label_template":"{rank} of {suit}",
+  "display_maps":{"suit":{"spades":"♠","clubs":"♣","hearts":"♥","diamonds":"♦"}},
+  "symbol_maps":{"suit":{"spades":"S","clubs":"C","hearts":"H","diamonds":"D"}},
+  "accent_attr":"suit", "accent_colors":{"spades":"#1e1915","clubs":"#1e1915","hearts":"#99221e","diamonds":"#99221e"},
+  "badge_map":{"rank":{"2":"CLEAR"}} },
+  "rules": {
+    "orderings":{ "ranks":["3","4","5","6","7","8","9","10","J","Q","K","A"] },
+    "initial_vars":{ "holder_id":null }, "turn_order":{ "skip_tagged":"passed" },
+    "actions": {
+      "play":{ "kind":"card_selection", "style":"primary", "min_cards":1, "max_cards":1, "past_tense":"played",
+        "validate":[{"when":"card.rank == '2' or in_ordering('ranks', card.rank)", "error_type":"invalid_card", "error_message":"Unknown rank."},
+          {"when":"top_card == null or card.rank == '2' or order_index('ranks', card.rank) >= order_index('ranks', top_card.rank)", "error_type":"invalid_card", "error_message":"Must beat/match top card or play 2."}],
+        "effects":[{"do":"move_cards","to":"table"},{"do":"set_var","name":"holder_id","value":"player.id"},
+          {"if":"card.rank == '2'","then":[{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"},{"do":"repeat_turn"}]}] },
+      "pass":{ "kind":"simple", "label":"Pass", "style":"secondary", "counts_as_turn":false, "past_tense":"passed",
+        "validate":[{"when":"top_card != null","error_type":"invalid_action","error_message":"Cannot pass on empty table."}],
+        "effects":[{"do":"add_player_tag","player":"player.id","tag":"passed"},
+          {"if":"player_exists(vars.holder_id) and count(without(players_without_tag('passed'), vars.holder_id)) == 0",
+           "then":[{"do":"set_turn","player":"vars.holder_id"},{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"}],
+           "else":[{"if":"not player_exists(vars.holder_id) and count(players_without_tag('passed')) <= 1",
+             "then":[{"do":"set_turn","player":"first(players_without_tag('passed')) ?? next_player_id(player.id)"},{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"}]}]}] }
     },
-    {
-      "rank": "3",
-      "suit": "clubs"
-    },
-    {
-      "rank": "4",
-      "suit": "clubs"
-    },
-    {
-      "rank": "5",
-      "suit": "clubs"
-    },
-    {
-      "rank": "6",
-      "suit": "clubs"
-    },
-    {
-      "rank": "7",
-      "suit": "clubs"
-    },
-    {
-      "rank": "8",
-      "suit": "clubs"
-    },
-    {
-      "rank": "9",
-      "suit": "clubs"
-    },
-    {
-      "rank": "10",
-      "suit": "clubs"
-    },
-    {
-      "rank": "J",
-      "suit": "clubs"
-    },
-    {
-      "rank": "Q",
-      "suit": "clubs"
-    },
-    {
-      "rank": "K",
-      "suit": "clubs"
-    },
-    {
-      "rank": "A",
-      "suit": "clubs"
-    },
-    {
-      "rank": "2",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "3",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "4",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "5",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "6",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "7",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "8",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "9",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "10",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "J",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "Q",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "K",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "A",
-      "suit": "diamonds"
-    },
-    {
-      "rank": "2",
-      "suit": "hearts"
-    },
-    {
-      "rank": "3",
-      "suit": "hearts"
-    },
-    {
-      "rank": "4",
-      "suit": "hearts"
-    },
-    {
-      "rank": "5",
-      "suit": "hearts"
-    },
-    {
-      "rank": "6",
-      "suit": "hearts"
-    },
-    {
-      "rank": "7",
-      "suit": "hearts"
-    },
-    {
-      "rank": "8",
-      "suit": "hearts"
-    },
-    {
-      "rank": "9",
-      "suit": "hearts"
-    },
-    {
-      "rank": "10",
-      "suit": "hearts"
-    },
-    {
-      "rank": "J",
-      "suit": "hearts"
-    },
-    {
-      "rank": "Q",
-      "suit": "hearts"
-    },
-    {
-      "rank": "K",
-      "suit": "hearts"
-    },
-    {
-      "rank": "A",
-      "suit": "hearts"
-    },
-    {
-      "rank": "2",
-      "suit": "spades"
-    },
-    {
-      "rank": "3",
-      "suit": "spades"
-    },
-    {
-      "rank": "4",
-      "suit": "spades"
-    },
-    {
-      "rank": "5",
-      "suit": "spades"
-    },
-    {
-      "rank": "6",
-      "suit": "spades"
-    },
-    {
-      "rank": "7",
-      "suit": "spades"
-    },
-    {
-      "rank": "8",
-      "suit": "spades"
-    },
-    {
-      "rank": "9",
-      "suit": "spades"
-    },
-    {
-      "rank": "10",
-      "suit": "spades"
-    },
-    {
-      "rank": "J",
-      "suit": "spades"
-    },
-    {
-      "rank": "Q",
-      "suit": "spades"
-    },
-    {
-      "rank": "K",
-      "suit": "spades"
-    },
-    {
-      "rank": "A",
-      "suit": "spades"
-    }
-  ],
-  "hooks": {
-    "validate_action": "cardy.games.president:validate_action",
-    "apply_action": "cardy.games.president:apply_action",
-    "next_turn": "cardy.games.president:next_turn",
-    "on_player_removed": "cardy.games.president:on_player_removed"
+    "triggers":{ "on_player_removed":[
+      {"if": "player_count >= 2", "then": [
+        {"if": "vars.holder_id == removed_player_id", "then": [
+          {"do": "set_var", "name": "holder_id", "value": "null"}]},
+        {"if": "count(without(players_without_tag('passed'), vars.holder_id)) == 0 or (vars.holder_id == null and count(players_without_tag('passed')) <= 1)",
+         "then": [
+          {"do": "set_turn", "player": "vars.holder_id ?? first(players_without_tag('passed')) ?? next_player_id(removed_player_id)"},
+          {"do": "clear_pile", "pile": "table"},
+          {"do": "clear_all_player_tags", "tag": "passed"},
+          {"do": "set_var", "name": "holder_id", "value": "null"}
+         ],
+         "else": [
+          {"if": "has_tag(active_player_id, 'passed')", "then": [
+            {"do": "set_turn", "player": "next_player_id(active_player_id, 'passed')"}]}
+         ]}
+      ]}
+    ] },
+    "public_state_view":[{ "key":"round_holder", "label":"Round Holder", "value":"player_name(vars.holder_id)" }]
   }
 }

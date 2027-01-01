@@ -44,6 +44,7 @@ class _FakeTableClient:
         self._incoming: deque[WireMessage | None] = deque(incoming or [])
         self.sent_cards: list[str] = []
         self.pass_count = 0
+        self.sent: list[tuple[str, dict[str, Any]]] = []
         self._send_error = send_error
 
     def receive(self, timeout: float | None = None) -> WireMessage | None:  # noqa: ARG002
@@ -57,15 +58,14 @@ class _FakeTableClient:
             pass
         return item
 
-    def send_play(self, card_ids: Sequence[str]) -> None:
+    def send_action(self, action_type: str, payload: Any = None) -> None:
         if self._send_error is not None:
             raise self._send_error
-        self.sent_cards.extend(card_ids)
-
-    def send_pass(self) -> None:
-        if self._send_error is not None:
-            raise self._send_error
-        self.pass_count += 1
+        self.sent.append((action_type, dict(payload or {})))
+        if action_type == "play":
+            self.sent_cards.extend(payload["card_ids"])
+        elif action_type == "pass":
+            self.pass_count += 1
 
 
 class _ScriptedTimeoutClient(_FakeTableClient):
@@ -88,6 +88,36 @@ class _ScriptedTimeoutClient(_FakeTableClient):
         return item
 
 
+def _action(
+    action_type: str,
+    label: str,
+    cards: list[str] | None = None,
+    min_cards: int = 0,
+    max_cards: int = 0,
+    params: dict[str, Any] | None = None,
+    kind: str | None = None,
+) -> dict[str, Any]:
+    kind = kind or ("card_selection" if max_cards else "simple")
+    takes_cards = kind == "card_selection"
+    return {
+        "action_type": action_type,
+        "kind": kind,
+        "label": label,
+        "style": "primary" if takes_cards else "secondary",
+        "playable_card_ids": list(cards or []),
+        "min_cards": min_cards if takes_cards else None,
+        "max_cards": max_cards if takes_cards else None,
+        "params_schema": params,
+        "choice_id": None,
+        "options": [],
+    }
+
+
+def _play_and_pass(hand: list[str]) -> list[dict[str, Any]]:
+    play = [_action("play", "Play", hand, 1, len(hand))] if hand else []
+    return [*play, _action("pass", "Pass")]
+
+
 def _make_state_payload(
     *,
     phase: str = "PLAYING",
@@ -107,6 +137,9 @@ def _make_state_payload(
             "player_id": local_id,
             "username": local_name,
             "hand": [{"card_id": cid} for cid in resolved_hand],
+            "available_actions": (
+                _play_and_pass(resolved_hand) if active_player_id == local_id else []
+            ),
         },
         "players": [
             {
@@ -129,6 +162,16 @@ def _make_state_payload(
             "top_card": {"card_id": top_card_id} if top_card_id is not None else None,
             "count": table_count,
         },
+        "zones": [
+            {
+                "zone_id": "table_pile",
+                "label": "Table Pile",
+                "layout": "stack",
+                "count": table_count,
+                "top_card": {"card_id": top_card_id} if top_card_id is not None else None,
+                "cards": [],
+            }
+        ],
     }
     if reason is not None:
         payload["reason"] = reason
@@ -569,7 +612,7 @@ def test_disconnect_resilience_across_wait_and_send() -> None:
     assert res_opp.disconnected is True
     assert res_opp.last_state == opp_turn
 
-    # 3. ConnectionClosedError when sending PLAY_CARD
+    # 3. ConnectionClosedError when sending a play
     own_turn = _make_state_payload(local_id="player-1", active_player_id="player-1")
     c_send_err = _FakeTableClient(
         player_id="player-1",
@@ -585,7 +628,7 @@ def test_disconnect_resilience_across_wait_and_send() -> None:
     assert res_send.disconnected is True
     assert res_send.last_state == own_turn
 
-    # 4. Generic ClientError when sending PLAY_CARD allows recovery
+    # 4. Generic ClientError when sending a play allows recovery
     class _RecoveringClient(_FakeTableClient):
         def __init__(self) -> None:
             super().__init__(
@@ -604,11 +647,11 @@ def test_disconnect_resilience_across_wait_and_send() -> None:
             )
             self._attempts = 0
 
-        def send_play(self, card_ids: Sequence[str]) -> None:
+        def send_action(self, action_type: str, payload: Any = None) -> None:
             self._attempts += 1
             if self._attempts == 1:
                 raise ClientError("transient send error", code="SEND_FAIL")
-            super().send_play(card_ids)
+            super().send_action(action_type, payload)
 
     c_rec = _RecoveringClient()
     in_rec, out_rec, _ = _make_scripted_io(["1", "1"])
@@ -841,7 +884,7 @@ def test_local_turn_drains_queued_game_over_before_send_and_on_connection_closed
                 return []
             return self._poll_batches.popleft()
 
-    # Case 1: GAME_OVER arrives while waiting at input_fn (drained before send_play)
+    # Case 1: GAME_OVER arrives while waiting at input_fn (drained before the play is sent)
     c_pre = _PollableTableClient(
         pre_send_msgs=[WireMessage(MessageType.GAME_OVER, forfeit_go)]
     )
@@ -858,7 +901,7 @@ def test_local_turn_drains_queued_game_over_before_send_and_on_connection_closed
     assert res_pre.disconnected is False
     assert sum("================== GAME OVER ==================" in line for line in out_pre) == 1
 
-    # Case 2: GAME_OVER queued when send_play raises ConnectionClosedError
+    # Case 2: GAME_OVER queued when sending the play raises ConnectionClosedError
     finished_state = _make_state_payload(
         phase="FINISHED",
         local_id="player-1",
@@ -1420,11 +1463,11 @@ def test_pass_send_failure_reports_and_reprompts() -> None:
     assert result.quit_requested is True
 
 
-def test_playing_a_rank_suit_card_by_index_sends_its_card_id() -> None:
+def test_playing_a_labeled_card_by_index_sends_its_card_id() -> None:
     state = _make_state_payload(active_player_id="player-1", hand_ids=["c1", "c2"])
     state["you"]["hand"] = [
-        {"card_id": "c1", "rank": "10", "suit": "spades"},
-        {"card_id": "c2", "rank": "Q", "suit": "hearts"},
+        {"card_id": "c1", "display": {"short_label": "10S"}},
+        {"card_id": "c2", "display": {"short_label": "QH"}},
     ]
     nxt = _make_state_payload(active_player_id="player-2", hand_ids=["c1"])
     client = _FakeTableClient(
@@ -1449,7 +1492,12 @@ def test_playing_a_rank_suit_card_by_index_sends_its_card_id() -> None:
 def _labeled_turn(cards: list[tuple[str, str, str]]) -> dict[str, Any]:
     payload = _make_state_payload(hand_ids=[c[0] for c in cards])
     payload["you"]["hand"] = [
-        {"card_id": cid, "rank": rank, "suit": suit} for cid, rank, suit in cards
+        {
+            "card_id": cid,
+            "attributes": {"rank": rank, "suit": suit},
+            "display": {"short_label": f"{rank}{suit[0].upper()}"},
+        }
+        for cid, rank, suit in cards
     ]
     return payload
 
@@ -1489,3 +1537,190 @@ def test_local_turn_rejects_ambiguous_label_then_accepts_index() -> None:
     )
     assert client.sent_cards == ["c-2"]
     assert len([line for line in outputs if "ambiguous" in line]) == 1
+
+
+# A made-up game: actions the console has never heard of.
+_ZAP = _action("zap", "Zap Two", ["a1", "a2"], 2, 2)
+_TOSS = _action("toss", "Toss", ["a1", "a2", "a3"], 1, 1)
+_HUM = _action("hum", "Hum Loudly")
+_BID = _action(
+    "bid",
+    "Place Bid",
+    params={
+        "amount": {"type": "integer", "label": "How much", "min": 1, "max": 9},
+        "mode": {"type": "option", "options": [{"value": "hi", "label": "High"}]},
+        "sure": {"type": "boolean"},
+        "note": {"type": "string", "required": False},
+    },
+)
+
+
+def _made_up_turn(*actions: dict[str, Any]) -> dict[str, Any]:
+    state = _make_state_payload(hand_ids=["a1", "a2", "a3"])
+    state["you"]["available_actions"] = list(actions)
+    return state
+
+
+def _play_console(
+    state: dict[str, Any], responses: list[str], client: Any = None
+) -> tuple[Any, list[str], list[str]]:
+    client = client or _FakeTableClient()
+    input_fn, outputs, prompts = _make_scripted_io([*responses, "q"])
+    run_table_session(
+        client,
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=state,
+        receive_timeout=0.05,
+    )
+    return client, outputs, prompts
+
+
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        (["1"], ("toss", {"card_ids": ["a1"]})),
+        (["1, a2"], ("zap", {"card_ids": ["a1", "a2"]})),
+        (["1,2,3"], ("zap", {"card_ids": ["a1", "a2", "a3"]})),
+        (["HUM"], ("hum", {})),
+        (["hum loudly"], ("hum", {})),
+        (["zap two 1,3"], ("zap", {"card_ids": ["a1", "a3"]})),
+        (["toss a2"], ("toss", {"card_ids": ["a2"]})),
+        (["zap", "2,3"], ("zap", {"card_ids": ["a2", "a3"]})),
+    ],
+)
+def test_typed_input_becomes_the_listed_action(
+    typed: list[str], sent: tuple[str, dict[str, Any]]
+) -> None:
+    client, _, _ = _play_console(_made_up_turn(_ZAP, _TOSS, _HUM), typed)
+    assert client.sent == [sent]
+
+
+@pytest.mark.parametrize(
+    "typed", ["", "pass", "play 1", "hum 1", "toss 9", "1,1", "1,", "zap nothing"]
+)
+def test_wrong_typing_hints_and_sends_nothing(typed: str) -> None:
+    client, outputs, prompts = _play_console(_made_up_turn(_ZAP, _TOSS, _HUM), [typed])
+    assert client.sent == []
+    assert any(line.startswith("Invalid") for line in outputs)
+    assert len(prompts) == 2
+
+
+def test_required_parameters_are_asked_by_label_and_checked() -> None:
+    client, outputs, prompts = _play_console(
+        _made_up_turn(_BID), ["bid", "ten", "12", "5", "High", "maybe", "y"]
+    )
+    assert client.sent == [("bid", {"amount": 5, "mode": "hi", "sure": True})]
+    assert prompts[1].startswith("How much")
+    assert sum(line.startswith("Invalid") for line in outputs) == 3
+
+
+def _choice_turn(player_id: str) -> dict[str, Any]:
+    state = _make_state_payload()
+    state["you"]["available_actions"] = []
+    state["pending_choice"] = {
+        "choice_id": "shape",
+        "player_id": player_id,
+        "prompt": "Pick a shape",
+        "options": [
+            {"value": "o", "label": "Circle", "accent_hex": None},
+            {"value": "sq", "label": "Square", "accent_hex": None},
+        ]
+        if player_id == "player-1"
+        else [],
+    }
+    return state
+
+
+@pytest.mark.parametrize("typed", ["2", "sq", "square"])
+def test_open_choice_is_answered_with_choose(typed: str) -> None:
+    client, outputs, _ = _play_console(_choice_turn("player-1"), ["3", typed])
+    assert client.sent == [("choose", {"choice_id": "shape", "value": "sq"})]
+    screen = "\n".join(outputs)
+    assert "Pick a shape" in screen
+    assert "2. Square" in screen
+
+
+def test_other_players_choice_is_waited_for_even_on_active_turn() -> None:
+    input_fn, outputs, prompts = _make_scripted_io([])
+    run_table_session(
+        _FakeTableClient(),  # type: ignore[arg-type]
+        input_fn=input_fn,
+        output_fn=outputs.append,
+        initial_state=_choice_turn("player-2"),
+        receive_timeout=0.05,
+    )
+    assert prompts == []
+    assert "Waiting for Bob: Pick a shape" in "\n".join(outputs)
+
+
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        (["hum"], [("hum", {})]),
+        (["Hum Loudly"], [("hum", {})]),
+        # A simple action takes no cards, so none of these is a move.
+        (["1"], []),
+        (["a1"], []),
+        (["1,2"], []),
+        (["hum 1"], []),
+    ],
+)
+def test_simple_action_never_sends_cards(
+    typed: list[str], sent: list[tuple[str, dict[str, Any]]]
+) -> None:
+    client, outputs, prompts = _play_console(_made_up_turn(_HUM), typed)
+    assert client.sent == sent
+    if not sent:
+        assert len(prompts) == 2
+        assert any(line.startswith("Invalid") for line in outputs)
+
+
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        ("shed", [("shed", {})]),
+        ("1", [("shed", {"card_ids": ["a1"]})]),
+        ("shed a2", [("shed", {"card_ids": ["a2"]})]),
+    ],
+)
+def test_card_action_that_needs_no_card_takes_one_or_none(
+    typed: str, sent: list[tuple[str, dict[str, Any]]]
+) -> None:
+    shed = _action("shed", "Shed", ["a1", "a2"], 0, 1, kind="card_selection")
+    client, _, _ = _play_console(_made_up_turn(_HUM, shed), [typed])
+    assert client.sent == sent
+
+
+@pytest.mark.parametrize("typed", [["bid", "5"], ["hum"], ["1"]])
+def test_state_arriving_while_typing_discards_the_move(typed: list[str]) -> None:
+    class _LateState(_FakeTableClient):
+        polls = 0
+
+        def poll_messages(self) -> list[WireMessage]:
+            self.polls += 1
+            if self.polls != len(typed):
+                return []
+            return [WireMessage(MessageType.STATE_UPDATE, _made_up_turn(_BID, _HUM, _TOSS))]
+
+    client, _, _ = _play_console(_made_up_turn(_BID, _HUM, _TOSS), typed, _LateState())
+    assert client.sent == []
+
+
+def test_server_text_printed_by_the_input_loop_has_no_control_codes() -> None:
+    bad = "\x1b[2J\u202e"
+    action = _action(
+        "aim",
+        f"Aim{bad}",
+        ["a1"],
+        1,
+        1,
+        params={
+            "at": {"type": "option", "label": f"At{bad}", "options": [
+                {"value": "x", "label": f"Moon{bad}"}
+            ]}
+        },
+    )
+    client, outputs, _ = _play_console(_made_up_turn(action), ["aim[2J", "a1", "moon[2J"])
+    assert client.sent == [("aim", {"card_ids": ["a1"], "at": "x"})]
+    assert not any("\x1b" in line or "\u202e" in line for line in outputs)
