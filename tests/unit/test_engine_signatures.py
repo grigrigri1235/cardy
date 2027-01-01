@@ -19,11 +19,11 @@ from cardy.engine import rules, setup
     "func,expected_params",
     [
         (setup.create_game, ["config"]),
-        (setup.start_game, ["state", "players", "rng"]),
+        (setup.start_game, ["state", "players", "rng", "interpreter"]),
         (rules.play_card, ["state", "player_id", "card_id"]),
         (rules.next_turn, ["state"]),
         (rules.check_end, ["state"]),
-        (rules.remove_player, ["state", "player_id"]),
+        (rules.remove_player, ["state", "player_id", "interpreter", "rng"]),
     ],
 )
 def test_engine_function_parameters(

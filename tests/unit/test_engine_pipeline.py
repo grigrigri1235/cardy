@@ -119,10 +119,16 @@ def recording_hooks(log: list[str], **overrides):
     return HookSet(**fields)
 
 
+def assert_calls(log: list[str], pipeline: list[str], check: str = "validate") -> None:
+    """The hooks ran in *pipeline* order; later calls only list offered actions."""
+    assert log[: len(pipeline)] == pipeline
+    assert set(log[len(pipeline) :]) <= {check}
+
+
 def test_hook_call_order_for_a_play() -> None:
     log: list[str] = []
     new = rules.handle_action(make_state(), play("player-1", "card-001"), recording_hooks(log))
-    assert log == ["validate", "apply", "check_end", "next_turn"]
+    assert_calls(log, ["validate", "apply", "check_end", "next_turn"])
     assert new.active_player_id == "player-2"
     assert new.turn_number == 1
 
@@ -140,7 +146,7 @@ def test_pass_goes_through_hooks_and_does_not_count_as_a_turn() -> None:
     new = rules.handle_action(
         make_state(), passing("player-1"), recording_hooks(log, apply_action=lambda s, a: s)
     )
-    assert log == ["validate", "check_end", "next_turn"]
+    assert_calls(log, ["validate", "check_end", "next_turn"])
     assert new.turn_number == 0
     assert new.active_player_id == "player-2"
 
@@ -197,6 +203,22 @@ def test_default_hooks_reject_pass_through_pipeline() -> None:
         rules.handle_action(make_state(), passing("player-1"), DEFAULT_HOOKS)
 
 
+def test_old_hook_path_offers_what_validate_action_accepts() -> None:
+    def no_pass_and_not_card_002(state, action):
+        if action.action_type == "pass" or "card-002" in action.payload["card_ids"]:
+            raise InvalidActionError("no")
+
+    hooks = recording_hooks([], validate_action=no_pass_and_not_card_002)
+    state = make_state(
+        players=[("p1", "A", ["c1", "c2"]), ("p2", "B", ["card-002", "c3"])]
+    )
+    new = rules.handle_action(state, play("p1", "c1"), hooks)
+    assert [(a.action_type, a.playable_card_ids) for a in new.available_actions] == [
+        ("play", ("c3",))
+    ]
+    assert new.last_action.summary == "A: Play"
+
+
 # --- remove_player_with_hooks ---------------------------------------------------
 
 
@@ -204,7 +226,7 @@ def test_removal_hook_order_and_result() -> None:
     log: list[str] = []
     state = make_state(players=[("p1", "A", ["c1"]), ("p2", "B", ["c2"]), ("p3", "C", ["c3"])])
     new = rules.remove_player_with_hooks(state, "p2", recording_hooks(log))
-    assert log == ["on_player_removed", "check_end"]
+    assert_calls(log, ["on_player_removed", "check_end"])
     assert [p.player_id for p in new.players] == ["p1", "p3"]
 
 
