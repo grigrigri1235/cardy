@@ -43,6 +43,14 @@ def _hand_ids(payload: dict[str, Any]) -> list[str]:
     return [c["card_id"] for c in payload["you"]["hand"]]
 
 
+def _fields(payload: dict[str, Any]) -> dict[str, Any]:
+    return {f["key"]: f["value"] for f in payload["public_state"]["fields"]}
+
+
+def _zone(payload: dict[str, Any], zone_id: str) -> dict[str, Any]:
+    return next(z for z in payload["zones"] if z["zone_id"] == zone_id)
+
+
 def _seat_after(seats: list[str], actor: str, steps: int) -> str:
     return seats[(seats.index(actor) + steps) % len(seats)]
 
@@ -62,7 +70,7 @@ def _play_and_check(table: Table) -> str | None:
     new_direction = table.public["public_state"]["turn_direction"]
     if action_type == "choose":
         assert table.public["pending_choice"] is None
-        assert table.public["public_state"]["fields"]["active_color"] == data["value"]
+        assert _fields(table.public)["active_color"] == data["value"]
         assert new_direction == direction
         assert table.holder == _seat_after(seats, actor, direction)
         return "choose"
@@ -104,7 +112,7 @@ def _play_and_check(table: Table) -> str | None:
 def test_full_game_from_deal_to_game_over(tmp_path: Path, players: int) -> None:
     with seated(tmp_path, players, seed=3) as table:
         assert all(len(s["you"]["hand"]) == 8 for s in table.states.values())
-        assert table.public["zones"]["draw_pile"]["count"] == 92 - 8 * players - 1
+        assert _zone(table.public, "draw_pile")["count"] == 92 - 8 * players - 1
         assert table.public["table"]["count"] == 1
         for _ in range(MAX_MOVES):
             _play_and_check(table)
@@ -150,7 +158,7 @@ def test_empty_draw_pile_is_recycled_and_the_top_card_stays(tmp_path: Path) -> N
                     assert len(new["you"]["hand"]) == held + 1
                     assert new["table"]["count"] == 1
                     assert new["table"]["top_card"]["card_id"] == top["card_id"]
-                    assert new["zones"]["draw_pile"]["count"] == table_count - 2
+                    assert _zone(new, "draw_pile")["count"] == table_count - 2
                     return
     pytest.fail(f"the draw pile was never recycled in {len(SEEDS)} games")
 
@@ -158,7 +166,7 @@ def test_empty_draw_pile_is_recycled_and_the_top_card_stays(tmp_path: Path) -> N
 def test_players_pass_when_no_card_can_be_drawn_or_played(tmp_path: Path) -> None:
     # 3 hands of 1 card and 1 opening card: nothing matches and nothing is left.
     with seated(tmp_path, 3, 1, deck=_unmatched(1), initial_hand_size=1) as table:
-        assert table.public["zones"]["draw_pile"]["count"] == 0
+        assert _zone(table.public, "draw_pile")["count"] == 0
         for _ in range(4):
             actor, seats = table.holder, table.seats
             offered = table.states[actor]["you"]["available_actions"]
@@ -205,7 +213,7 @@ class TestChooserDisconnects:
             left = [pid for pid in seats if pid != chooser]
             assert table.seats == left
             assert table.public["pending_choice"] is None
-            assert table.public["public_state"]["fields"]["active_color"] is None
+            assert _fields(table.public)["active_color"] == "wild"
             assert table.holder == left[(old_seat if direction == 1 else old_seat - 1) % 2]
             mine = table.states[table.holder]
             play = next(

@@ -38,6 +38,37 @@ HEX = {"red": "#99221e", "blue": "#234f7a", "green": "#28613b", "yellow": "#9e74
 WILD = "wild"
 
 
+AGREED_DECK = r"""
+{ "groups":[
+    { "cartesian":{ "color":["red","blue","green","yellow"], "value":["1","3","4","5","6","7","8","9","stop","reverse","plus"] }, "copies":2 },
+    { "cards":[{ "color":"wild", "value":"change_color" }], "copies":4 } ] }
+"""
+
+AGREED_RULES = r"""
+{
+  "initial_vars":{ "active_color":null },
+  "setup":{ "effects":[{ "do":"deal_to_pile","to":"table","count":1,"where":"card.color != 'wild' and card.value not in ['stop','reverse','plus']","reshuffle_rejected":true }] },
+  "actions": {
+    "play":{ "kind":"card_selection", "style":"primary", "min_cards":1, "max_cards":1, "past_tense":"played",
+      "validate":[{"when":"top_card == null or card.color == 'wild' or (vars.active_color != null and card.color == vars.active_color) or (vars.active_color == null and (top_card.color == 'wild' or card.color == top_card.color or card.value == top_card.value))", "error_type":"invalid_card", "error_message":"Must match active color, top card, or be wild."}],
+      "effects":[{"do":"move_cards","to":"table"},{"do":"set_var","name":"active_color","value":"null"},
+        {"do":"skip_turns","count":1,"if":"card.value == 'stop'"},
+        {"if":"card.value == 'reverse'","then":[{"do":"reverse_direction"},{"do":"repeat_turn","if":"player_count == 2"}]},
+        {"do":"repeat_turn","if":"card.value == 'plus'"},
+        {"do":"request_choice","choice_id":"choose_color","if":"card.value == 'change_color'"}] },
+    "draw":{ "kind":"simple", "label":"Draw Card", "style":"secondary", "past_tense":"drew a card",
+      "validate":[{"when":"deck_count > 0 or table_count > 1","error_type":"invalid_action","error_message":"No cards left."}],
+      "effects":[{"do":"draw_cards","player":"player.id","count":1,"auto_recycle":true,"keep_top":1}] },
+    "pass":{ "kind":"simple", "label":"Pass (Empty Draw Pile)", "counts_as_turn":false, "past_tense":"passed",
+      "validate":[{"when":"deck_count == 0 and table_count <= 1","error_type":"invalid_action","error_message":"Draw pile not empty."}], "effects":[] }
+  },
+  "choices":{ "choose_color":{ "prompt":"Choose the active color", "options":["red","blue","green","yellow"],
+    "on_resolve":[{"do":"set_var","name":"active_color","value":"choice"}], "on_cancel":[{"do":"set_var","name":"active_color","value":"null"}] }},
+  "public_state_view":[{ "key":"active_color", "label":"Active Color", "value":"vars.active_color ?? top_card.color" }]
+}
+"""
+
+
 # --- helpers -----------------------------------------------------------------
 
 
@@ -68,6 +99,10 @@ def every_card(state):
     for player in state.players:
         cards += player.hand.cards
     return cards
+
+
+def fields(state):
+    return {f["key"]: f["value"] for f in state.public_state["fields"]}
 
 
 def kind(card):
@@ -178,25 +213,38 @@ def test_deck_is_92_cards_two_of_each_color_value_and_four_wilds(config):
     assert Counter(kind(c) for c in cards) == expected
     for c in cards:
         if kind(c) == WILD:
-            assert dict(c.attributes) == {"value": "change_color"}, "wild cards have no color"
+            assert dict(c.attributes) == {"color": "wild", "value": "change_color"}
 
 
 def test_card_display_has_the_required_slots_and_colors(raw):
-    display = raw["card_display"]
     special = ("stop", "reverse", "plus", "change_color")
-    for slot, expected in (
-        ("display_maps", ("STOP", "REV", "+", "WILD")),
-        ("center_maps", ("⊘", "⇄", "+", "★")),
-        ("badge_map", ("SKIP", "DIR", "+TURN", "COLOR")),
-    ):
-        assert display[slot]["value"] == dict(zip(special, expected)), slot
+
+    def by_value(*shown):
+        return {"value": dict(zip(special, shown))}
+
+    display = raw["card_display"]
+    assert display["corner_template"] == "{value}"
+    assert display["center_template"] == "{value}"
+    assert display["short_template"] == "{color}:{value}"
+    assert display["label_template"] == "{color} {value}"
+    assert display["display_maps"] == by_value("STOP", "REV", "+", "WILD")
+    assert display["center_maps"] == by_value("⊘", "⇄", "+", "★")
+    assert display["badge_map"] == by_value("SKIP", "DIR", "+TURN", "COLOR")
+    assert display["symbol_maps"] == {
+        "color": {"red": "R", "blue": "B", "green": "G", "yellow": "Y", "wild": "W"},
+        **by_value("STOP", "REV", "+", "WILD"),
+    }
     assert display["accent_attr"] == "color"
-    assert display["accent_colors"] == {**HEX, "default": "#5c3b6e"}
+    assert display["accent_colors"] == {**HEX, "wild": "#5c3b6e"}
 
 
-def test_color_choice_offers_the_four_colors_with_their_hex_accents(raw):
-    options = raw["rules"]["choices"]["choose_color"]["options"]
-    assert {o["value"]: o["accent_hex"] for o in options} == HEX
+def test_color_choice_offers_the_four_colors(raw):
+    assert raw["rules"]["choices"]["choose_color"]["options"] == list(COLORS)
+
+
+def test_deck_and_rules_are_the_agreed_ones(raw):
+    assert raw["deck"] == json.loads(AGREED_DECK)
+    assert raw["rules"] == json.loads(AGREED_RULES)
 
 
 def test_no_python_source_file_names_the_game():
@@ -221,7 +269,7 @@ def test_deal_gives_8_cards_each_one_opening_card_and_the_rest_to_draw(config, n
     assert state.pending_choice is None
     assert state.public_state["draw_pile_count"] == 92 - 8 * n - 1
     assert state.public_state["turn_direction"] == 1
-    assert dict(state.public_state["fields"]) == {"active_color": None}
+    assert fields(state) == {"active_color": state.table.cards[-1].attribute("color")}
     assert "draw" in offered(state)
     assert "pass" not in offered(state)
 
@@ -313,13 +361,13 @@ def test_chosen_color_overrides_the_color_of_the_top_card(build):
 def test_after_a_wild_only_the_chosen_color_or_another_wild_matches(build):
     state = build([["wild", "red 1"], ["green 3", "red 3", "wild"]])
     after = choose(play(state, "wild"), "green")
-    assert after.public_state["fields"]["active_color"] == "green"
+    assert fields(after)["active_color"] == "green"
     assert playable(after) == ["green 3", "wild"]
     with pytest.raises(InvalidCardError):
         play(after, "red 3")
     later = play(after, "green 3")
     assert later.vars["active_color"] is None
-    assert later.public_state["fields"]["active_color"] is None
+    assert fields(later)["active_color"] == "green"
 
 
 # --- drawing -----------------------------------------------------------------
@@ -404,6 +452,7 @@ def test_change_color_opens_a_choice_for_the_player_who_played_it(build):
     assert choice is not None, "expected a color choice after Change Color"
     assert (choice.choice_id, choice.player_id) == ("choose_color", "p1")
     assert {o.value: o.accent_hex for o in choice.options} == HEX
+    assert [o.label for o in choice.options] == list(COLORS)
     assert after.active_player_id == "p1"
     assert tuple(after.available_actions) == ()
 
@@ -416,7 +465,7 @@ def test_choosing_a_color_sets_it_and_passes_the_turn(build, color, direction, e
     after = choose(opened, color)
     assert after.pending_choice is None
     assert after.vars["active_color"] == color
-    assert after.public_state["fields"]["active_color"] == color
+    assert fields(after)["active_color"] == color
     assert after.active_player_id == expected
     assert after.turn_number == opened.turn_number == state.turn_number + 1
 
@@ -505,7 +554,8 @@ def test_pass_is_offered_only_when_nothing_can_be_drawn(build, table, deck, can_
         act(state, illegal)
     after = act(state, legal)
     assert after.active_player_id == "p2"
-    assert after.turn_number == state.turn_number + 1
+    # A pass does not count toward the turn limit.
+    assert after.turn_number == state.turn_number + (1 if can_draw else 0)
 
 
 def test_empty_piles_offer_pass_and_not_draw_to_the_next_player(build):
@@ -573,7 +623,7 @@ def test_chooser_leaving_closes_the_choice_and_any_card_may_follow(build, direct
     assert after.phase is GamePhase.PLAYING
     assert after.pending_choice is None, "the leaver's choice must be closed"
     assert after.vars["active_color"] is None
-    assert after.public_state["fields"]["active_color"] is None
+    assert fields(after)["active_color"] == WILD
     assert after.active_player_id == expected
     assert playable(after) == sorted(next_hand), "the next player must be able to go on"
     assert "draw" in offered(after)

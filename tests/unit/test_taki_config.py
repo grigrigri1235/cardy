@@ -22,7 +22,7 @@ CONFIG = GameConfig.from_json_file(
 
 
 def card(value: str, color: str | None = None, n: int = 0) -> Card:
-    attributes = {"value": value} if color is None else {"value": value, "color": color}
+    attributes = {"value": value, "color": color or "wild"}
     return Card(f"{color}-{value}-{n}", attributes)
 
 
@@ -44,6 +44,10 @@ def game(hand, players: int = 3, top: Card = card("5", "red", 9), deck=(FILLER,)
     return engine
 
 
+def fields(state) -> dict:
+    return {f["key"]: f["value"] for f in state.public_state["fields"]}
+
+
 def play(engine, player: str, played: Card):
     return engine.handle_action(
         GameAction(player, "play", {"card_ids": [played.card_id]})
@@ -63,7 +67,7 @@ def test_deck_and_settings() -> None:
     assert (CONFIG.min_players, CONFIG.max_players) == (2, 4)
     counts = Counter((c.get("color"), c["value"]) for c in CONFIG.deck)
     assert len(CONFIG.deck) == 92
-    assert counts.pop((None, "change_color")) == 4
+    assert counts.pop(("wild", "change_color")) == 4
     assert set(counts.values()) == {2} and len(counts) == 44
     assert "2" not in {value for _, value in counts}
 
@@ -74,7 +78,7 @@ def test_opening_card_is_a_number() -> None:
         state = engine.start_game([("p1", "a"), ("p2", "b")])
         assert state.table.top_card.attribute("value").isdigit()
         assert [len(p.hand) for p in state.players] == [8, 8]
-        assert state.public_state["fields"]["active_color"] is None
+        assert fields(state)["active_color"] == state.table.top_card.attribute("color")
 
 
 @pytest.mark.parametrize(
@@ -123,7 +127,7 @@ def test_change_color_choice_sets_the_color_until_the_next_play() -> None:
         choose(engine, "p1", "pink")
     state = choose(engine, "p1", "blue")
     assert state.active_player_id == "p2"
-    assert state.public_state["fields"]["active_color"] == "blue"
+    assert fields(state)["active_color"] == "blue"
 
     red, blue = card("7", "red"), card("7", "blue")
     second = replace(state.players[1], hand=Hand((red, blue, FILLER)))
@@ -131,7 +135,8 @@ def test_change_color_choice_sets_the_color_until_the_next_play() -> None:
     with pytest.raises(InvalidCardError):
         play(engine, "p2", red)
     state = play(engine, "p2", blue)
-    assert state.public_state["fields"]["active_color"] is None
+    assert state.vars["active_color"] is None
+    assert fields(state)["active_color"] == "blue"
 
 
 def test_draw_takes_one_card_and_ends_the_turn_even_with_a_playable_card() -> None:
