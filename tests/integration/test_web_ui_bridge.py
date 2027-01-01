@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -98,6 +99,56 @@ class Browser:
         self.send("ACTION", {"action_type": action_type, "payload": payload})
 
 
+class SocketCalls:
+    """Wraps the ASGI app to tell when each socket's app call has ended.
+
+    Leaving a TestClient socket block sends the disconnect and cancels the app call
+    at once. So close first, and leave the block only after the call has returned.
+    """
+
+    HEADER = "x-test-socket"
+
+    def __init__(self, app):
+        self.app = app
+        self.ended = {}
+
+    async def __call__(self, scope, receive, send):
+        key = dict(scope.get("headers", ())).get(self.HEADER.encode())
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            if key is not None:
+                self.ended[key.decode()].set()
+
+    @contextmanager
+    def connect(self, client, url, headers):
+        key = str(len(self.ended))
+        ended = self.ended[key] = threading.Event()
+        message = f"expected the app call of socket {key} to return within {WAIT} s"
+        failure = None
+        returned = True
+        try:
+            with client.websocket_connect(
+                url, headers={**headers, self.HEADER: key}
+            ) as ws:
+                try:
+                    yield ws
+                except BaseException as error:
+                    failure = error
+                    raise
+                finally:
+                    ws.close()
+                    returned = ended.wait(WAIT)
+        finally:
+            # The test's own error wins over anything raised while closing.
+            if failure is not None:
+                if not returned:
+                    failure.add_note(message)
+                raise failure
+            if not returned:
+                pytest.fail(message)
+
+
 class Web:
     """One bridge with its app and test client."""
 
@@ -111,7 +162,8 @@ class Web:
         app = create_app(
             self.bridge, token=TOKEN, port=port, config_dir=config_dir, **app_options
         )
-        self.client = TestClient(app, base_url=f"http://127.0.0.1:{port}")
+        self.calls = SocketCalls(app)
+        self.client = TestClient(self.calls, base_url=f"http://127.0.0.1:{port}")
         self.origin = f"http://127.0.0.1:{port}"
 
     def get(self, path, token=TOKEN, origin=None):
@@ -138,9 +190,8 @@ class Web:
             headers["origin"] = self.origin if origin == "same" else origin
         query = "" if token is None else f"?token={token}"
         # An absolute URL keeps the Host header equal to the real address.
-        return self.client.websocket_connect(
-            f"ws://127.0.0.1:{self.port}/ws{query}", headers=headers
-        )
+        url = f"ws://127.0.0.1:{self.port}/ws{query}"
+        return self.calls.connect(self.client, url, headers)
 
     def host(self, config="plain.json", username="Ann"):
         response = self.post("/api/host", {"config": config, "username": username})
