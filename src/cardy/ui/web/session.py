@@ -151,19 +151,24 @@ class WebSessionBridge:
             if session is None:
                 return {
                     "connected": False,
-                    "mode": None,
-                    "username": None,
                     "player_id": None,
+                    "username": None,
                     "host": None,
                     "port": None,
+                    "join_address": None,
+                    "is_host": False,
+                    "game_name": None,
                 }
             return {
                 "connected": session.client.is_connected,
-                "mode": session.mode,
-                "username": session.username,
                 "player_id": session.client.player_id,
+                "username": session.username,
                 "host": session.host,
                 "port": session.port,
+                "join_address": f"{session.host}:{session.port}",
+                "is_host": session.mode == "host",
+                # A joiner has no config, so no name here.
+                "game_name": None if session.config is None else session.config.game_name,
             }
 
     def _open(

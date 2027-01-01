@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import contextlib
+from http import HTTPStatus
 import json
 import mimetypes
 import os
@@ -19,6 +20,7 @@ from typing import Any
 import webbrowser
 
 from starlette.applications import Starlette
+from starlette.exceptions import HTTPException
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
@@ -55,7 +57,23 @@ def _bad_request(message: str) -> _RequestError:
 
 async def _error_response(request: Request, exc: _RequestError) -> Response:
     return JSONResponse(
-        {"error": {"code": exc.code, "message": exc.message}}, status_code=exc.status
+        {"code": exc.code, "message": exc.message}, status_code=exc.status
+    )
+
+
+async def _http_error_response(request: Request, exc: HTTPException) -> Response:
+    """Give Starlette's own errors, like an unknown route, the same shape."""
+    return JSONResponse(
+        {"code": HTTPStatus(exc.status_code).name, "message": exc.detail},
+        status_code=exc.status_code,
+        headers=exc.headers,
+    )
+
+
+async def _crash_response(request: Request, exc: Exception) -> Response:
+    return JSONResponse(
+        {"code": "INTERNAL_ERROR", "message": "Internal server error."},
+        status_code=500,
     )
 
 
@@ -104,13 +122,20 @@ def _default_config_dir() -> Path | None:
 
 
 def _list_configs(folder: Path | None) -> dict[str, tuple[Path, GameConfig]]:
-    """Return the loadable ``*.json`` configs in *folder*, sorted by file name."""
+    """Return the loadable ``*.json`` configs in *folder*, sorted by file name.
+
+    Each key is the path a browser sees and sends back: ``folder/file.json``.
+    """
     configs = {}
-    for path in sorted(folder.glob("*.json")) if folder is not None else ():
+    if folder is None:
+        return configs
+    folder_name = Path(os.path.abspath(folder)).name
+    for path in sorted(folder.glob("*.json")):
         try:
-            configs[path.name] = (path, GameConfig.from_json_file(path))
+            config = GameConfig.from_json_file(path)
         except Exception:  # a file that does not load is not offered
             continue
+        configs[f"{folder_name}/{path.name}"] = (path, config)
     return configs
 
 
@@ -182,7 +207,7 @@ class _Shutdown:
             self._on_shutdown()
 
 
-def create_app(
+def create_web_app(
     bridge: WebSessionBridge,
     *,
     token: str,
@@ -216,7 +241,7 @@ def create_app(
             raise _RequestError(403, "FORBIDDEN_ORIGIN", "Origin is not allowed.")
 
     async def index(request: Request) -> Response:
-        check(request)
+        check(request, need_token=False)
         return await _static_file("index.html")
 
     async def static(request: Request) -> Response:
@@ -230,12 +255,14 @@ def create_app(
             {
                 "configs": [
                     {
-                        "name": name,
+                        "path": listed,
                         "game_name": config.game_name,
                         "min_players": config.min_players,
                         "max_players": config.max_players,
+                        "deck_size": config.deck_size,
+                        "initial_hand_size": config.initial_hand_size,
                     }
-                    for name, (_, config) in found.items()
+                    for listed, (_, config) in found.items()
                 ],
                 "defaults": {
                     "bind_host": default_bind_host,
@@ -245,39 +272,44 @@ def create_app(
             }
         )
 
-    async def open_session(call: Callable[..., dict], *args: Any, **kwargs: Any) -> Response:
+    async def open_session(
+        call: Callable[..., dict], *args: Any, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Run a host or join call. Return its session info without ``connected``."""
         try:
             info = await asyncio.to_thread(call, *args, **kwargs)
         except BridgeError as exc:
-            status = 409 if exc.code == "ALREADY_CONNECTED" else 502
-            raise _RequestError(status, exc.code, exc.message) from exc
-        return JSONResponse(info)
+            raise _RequestError(400, exc.code, exc.message) from exc
+        return {key: value for key, value in info.items() if key != "connected"}
 
     async def host(request: Request) -> Response:
         check(request)
         data = await _json_body(request)
-        name = _field(data, "config", str)
+        listed = _field(data, "config_path", str)
         username = _field(data, "username", str)
         bind_host = _field(data, "bind_host", str, default_bind_host)
         bind_port = _port_field(data, "bind_port", 0, default_bind_port)
         # Only a listed name is accepted, so the browser cannot choose a path.
         found = await asyncio.to_thread(_list_configs, folder)
-        if name not in found:
-            raise _RequestError(404, "UNKNOWN_CONFIG", "Unknown config.")
-        return await open_session(
-            bridge.host, found[name][0], username,
+        if listed not in found:
+            raise _RequestError(400, "UNKNOWN_CONFIG", "Unknown config.")
+        info = await open_session(
+            bridge.host, found[listed][0], username,
             bind_host=bind_host, bind_port=bind_port,
         )
+        return JSONResponse(info)
 
     async def join(request: Request) -> Response:
         check(request)
         data = await _json_body(request)
-        return await open_session(
+        info = await open_session(
             bridge.join,
             _field(data, "host", str),
             _port_field(data, "port", 1),
             _field(data, "username", str),
         )
+        del info["game_name"]  # only the host's answer names the game
+        return JSONResponse(info)
 
     async def disconnect(request: Request) -> Response:
         check(request)
@@ -287,9 +319,7 @@ def create_app(
     async def request_shutdown(request: Request) -> Response:
         check(request)
         shutdown.start()
-        return JSONResponse(
-            {"ok": True, "grace_seconds": shutdown.grace_seconds}, status_code=202
-        )
+        return JSONResponse({"scheduled": True}, status_code=202)
 
     async def websocket(ws: WebSocket) -> None:
         # Accept first, so the browser can see the close code.
@@ -361,7 +391,11 @@ def create_app(
             Route("/api/shutdown", request_shutdown, methods=["POST"]),
             WebSocketRoute("/ws", websocket),
         ],
-        exception_handlers={_RequestError: _error_response},
+        exception_handlers={
+            _RequestError: _error_response,
+            HTTPException: _http_error_response,
+            Exception: _crash_response,
+        },
         lifespan=lifespan,
     )
     app.state.shutdown = shutdown
@@ -420,7 +454,7 @@ def run_web_app(
             def stop() -> None:
                 server.should_exit = True
 
-            app = create_app(
+            app = create_web_app(
                 bridge,
                 token=token,
                 port=port,
@@ -456,4 +490,4 @@ def run_web_app(
     return 0
 
 
-__all__ = ["create_app", "run_web_app"]
+__all__ = ["create_web_app", "run_web_app"]
