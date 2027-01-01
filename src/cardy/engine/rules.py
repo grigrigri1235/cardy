@@ -5,8 +5,9 @@ All functions are pure: they never mutate *state*, they return a new
 
 Every action runs through one pipeline, ``handle_action``, driven by the
 ``rules`` of the game config: (1) checks of phase and player, (2) dispatch,
-(3) effects on a copy of the rng, (4) ``turn_number`` and ``check_end``, (5) an open choice or the
-turn plan, then ``public_state`` and ``available_actions``.
+(3) effects on a copy of the rng, (4) ``turn_number`` and ``check_end``,
+(5) an open choice or the turn plan, then ``public_state`` and
+``available_actions``.
 
 End reasons written to ``GameState.end_reason``:
 
