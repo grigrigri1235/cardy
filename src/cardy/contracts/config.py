@@ -24,6 +24,7 @@ _REQUIRED_INT_FIELDS = (
 
 _END_CONDITIONS = ("empty_hand",)
 
+# DEPRECATED — remove in S3-G1
 HOOK_NAMES = (
     "validate_action",
     "apply_action",
