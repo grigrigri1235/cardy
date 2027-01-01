@@ -128,6 +128,7 @@ def test_join_sends_welcome_and_broadcasts_lobby_update() -> None:
                 "players": [{"player_id": "player-1", "username": "Alice", "is_host": True}],
                 "min_players": 2,
                 "max_players": 4,
+                "game_name": "router-test",
             }
 
             w2 = c2.connect(server.host, server.port, "Bob")
@@ -149,6 +150,7 @@ def test_join_sends_welcome_and_broadcasts_lobby_update() -> None:
                 ],
                 "min_players": 2,
                 "max_players": 4,
+                "game_name": "router-test",
             }
             assert lobby_c1 == expected_lobby
             assert lobby_c2 == expected_lobby
@@ -447,6 +449,7 @@ def test_lobby_leave_removes_player_reassigns_host_and_broadcasts_lobby_update()
                 "players": [{"player_id": "player-2", "username": "Bob", "is_host": True}],
                 "min_players": 2,
                 "max_players": 4,
+                "game_name": "router-test",
             }
             assert lobby.host_id == "player-2"
             c2_conn = server.get_connection_by_player("player-2")
