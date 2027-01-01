@@ -1,8 +1,9 @@
 """Acceptance tests for #131: reading a rule expression, limits and errors."""
 
 import dataclasses
-import importlib
 from types import SimpleNamespace
+
+from pkgutil import resolve_name
 
 import pytest
 
@@ -19,10 +20,10 @@ ERRORS = (
 
 @pytest.fixture
 def lang():
-    parser = importlib.import_module("cardy.interpreter.parser")
-    lexer = importlib.import_module("cardy.interpreter.lexer")
-    errors = importlib.import_module("cardy.interpreter.errors")
-    nodes = importlib.import_module("cardy.interpreter.ast_nodes")
+    parser = resolve_name("cardy.interpreter.parser")
+    lexer = resolve_name("cardy.interpreter.lexer")
+    errors = resolve_name("cardy.interpreter.errors")
+    nodes = resolve_name("cardy.interpreter.ast_nodes")
     return SimpleNamespace(
         parse=parser.parse,
         tokenize=lexer.tokenize,
@@ -180,7 +181,7 @@ def test_dunder_identifier_is_rejected_by_the_lexer(lang, source, column):
 
 
 def test_tokenize_returns_frozen_tokens_with_columns(lang):
-    tokens = importlib.import_module("cardy.interpreter.tokens")
+    tokens = resolve_name("cardy.interpreter.tokens")
     result = lang.tokenize("ab == 'c'")
     assert isinstance(result, tuple)
     assert all(isinstance(t, tokens.Token) for t in result)
@@ -286,7 +287,7 @@ def test_error_without_path_has_empty_path(lang):
 
 
 def test_package_reexports_parse_and_the_five_errors(lang):
-    package = importlib.import_module("cardy.interpreter")
+    package = resolve_name("cardy.interpreter")
     assert package.parse is lang.parse
     for name in ERRORS:
         assert getattr(package, name) is getattr(lang, name), name

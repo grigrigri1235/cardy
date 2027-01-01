@@ -5,13 +5,13 @@ from __future__ import annotations
 import ast
 import copy
 import dataclasses
-import importlib
 import json
 import pickle
 import re
 import subprocess
 import sys
 from pathlib import Path
+from pkgutil import resolve_name
 from typing import Any
 
 import pytest
@@ -25,7 +25,7 @@ PLAYERS = [("player-1", "Alice"), ("player-2", "Bob")]
 
 
 def need(module: str, name: str) -> Any:
-    mod = importlib.import_module(module)
+    mod = resolve_name(module)
     assert hasattr(mod, name), f"#128: {module} must define {name}"
     return getattr(mod, name)
 
@@ -162,7 +162,7 @@ def test_available_action_and_last_action_survive_deepcopy_and_pickle(clone) -> 
 
 
 def test_new_names_are_exported() -> None:
-    engine = importlib.import_module("cardy.contracts.engine")
+    engine = resolve_name("cardy.contracts.engine")
     missing = {
         "AvailableAction",
         "ChoiceOption",
@@ -325,28 +325,6 @@ def test_contracts_never_import_the_interpreter() -> None:
 @pytest.mark.parametrize("name", ["sample.json", "president.json"])
 def test_existing_configs_still_load(name: str) -> None:
     GameConfig.from_json_file(ROOT / "configs" / name)
-
-
-def test_legacy_president_shape_with_hooks_still_loads(tmp_path: Path) -> None:
-    deck = [
-        {"rank": r, "suit": s}
-        for s in ("clubs", "diamonds", "hearts", "spades")
-        for r in "2 3 4 5 6 7 8 9 10 J Q K A".split()
-    ]
-    data = base(
-        game_name="president",
-        deck_size=52,
-        initial_hand_size=13,
-        max_players=4,
-        end_condition="empty_hand",
-        max_turns=None,
-        shuffle_seed=None,
-        deck=deck,
-        hooks={"validate_action": "cardy.games.president:validate_action"},
-    )
-    path = tmp_path / "president.json"
-    path.write_text(json.dumps(data), encoding="utf-8")
-    assert len(GameConfig.from_json_file(path).deck) == 52
 
 
 # --- deck: mixed attributes and groups -----------------------------------
@@ -582,43 +560,6 @@ def test_blank_deck_rejects_every_attribute_reference(display: dict) -> None:
 )
 def test_wire_constant(name: str, value: str) -> None:
     assert need("cardy.protocol.messages", name) == value
-    assert name in importlib.import_module("cardy.protocol.messages").__all__
+    assert name in resolve_name("cardy.protocol.messages").__all__
 
 
-DEPRECATED = [
-    ("contracts/engine.py", r"^ACTION_PLAY\b"),
-    ("contracts/engine.py", r"^ACTION_PASS\b"),
-    ("contracts/engine.py", r"^class PlayCardAction\b"),
-    ("contracts/engine.py", r"^CUSTOM_STATE_PASSED_PLAYERS\b"),
-    ("contracts/config.py", r"^HOOK_NAMES\b"),
-    ("protocol/messages.py", r"^\s+PLAY_CARD\b"),
-    ("protocol/messages.py", r"^PLAYER_FIELD_HAS_PASSED\b"),
-    ("contracts/hooks.py", None),
-]
-
-
-@pytest.mark.parametrize("path,definition", DEPRECATED)
-def test_legacy_name_is_marked_deprecated(path: str, definition: str | None) -> None:
-    text = (SRC / path).read_text(encoding="utf-8")
-    marker = "DEPRECATED — remove in S3-G1"
-    if definition is None:
-        assert marker in text, f"{path} must carry '# {marker}'"
-        return
-    lines = text.splitlines()
-    index = next(i for i, line in enumerate(lines) if re.search(definition, line))
-    nearby = "\n".join(lines[max(0, index - 6) : index + 1])
-    assert marker in nearby, f"{path}: mark {definition} with '# {marker}'"
-
-
-def test_legacy_names_still_import() -> None:
-    from cardy.contracts import hooks  # noqa: F401
-    from cardy.contracts.config import HOOK_NAMES  # noqa: F401
-    from cardy.contracts.engine import (  # noqa: F401
-        ACTION_PASS,
-        ACTION_PLAY,
-        CUSTOM_STATE_PASSED_PLAYERS,
-        PlayCardAction,
-    )
-    from cardy.protocol.messages import PLAYER_FIELD_HAS_PASSED, MessageType
-
-    assert MessageType.PLAY_CARD

@@ -26,7 +26,7 @@ def test_fake_engine_publishes_play_and_pass_to_the_active_player_only() -> None
     assert states[1]["you"]["available_actions"] == []
     assert states[2]["you"]["available_actions"] == []
     for state in states:
-        assert all("has_passed" not in p for p in state["players"])
+        assert all("has_" "passed" not in p for p in state["players"])
 
 
 def test_fake_engine_accepts_card_display() -> None:

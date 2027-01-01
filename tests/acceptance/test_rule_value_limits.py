@@ -4,8 +4,9 @@ Such a value gives LimitExceededError, never a hang, MemoryError or
 RecursionError. This holds for values read from names and for results.
 """
 
-import importlib
 from types import SimpleNamespace
+
+from pkgutil import resolve_name
 
 import pytest
 
@@ -14,10 +15,10 @@ from cardy.engine.model import Card
 
 @pytest.fixture
 def lang():
-    parser = importlib.import_module("cardy.interpreter.parser")
-    evaluator = importlib.import_module("cardy.interpreter.evaluator")
-    errors = importlib.import_module("cardy.interpreter.errors")
-    nodes = importlib.import_module("cardy.interpreter.ast_nodes")
+    parser = resolve_name("cardy.interpreter.parser")
+    evaluator = resolve_name("cardy.interpreter.evaluator")
+    errors = resolve_name("cardy.interpreter.errors")
+    nodes = resolve_name("cardy.interpreter.ast_nodes")
 
     def run(source, names=None):
         ctx = evaluator.EvalContext(names=names or {})

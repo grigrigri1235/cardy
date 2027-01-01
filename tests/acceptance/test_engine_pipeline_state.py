@@ -135,13 +135,10 @@ def test_last_action_records_label_cards_and_payload():
     assert state.last_action.summary == "Ben: Play a card"
 
 
-def test_passed_tag_fills_the_temporary_custom_state_shim():
+def test_pass_tags_the_player_as_passed():
     state, interpreter = new_game()
     state = act(state, interpreter, "pass")
     assert tags(state)["p1"] == ("passed",)
-    assert list(state.custom_state["passed_player_ids"]) == ["p1"]
-    with pytest.raises(TypeError):
-        state.custom_state["passed_player_ids"] = ()
 
 
 def test_one_interpreter_is_compiled_for_the_whole_adapter_life(monkeypatch):

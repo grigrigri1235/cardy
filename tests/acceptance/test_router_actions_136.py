@@ -242,13 +242,8 @@ def _sent_by_client(send: Any) -> dict[str, Any]:
             {"action_type": "foo", "payload": {"x": [1, {"y": 2}]}},
         ),
         (lambda c: c.send_action("draw"), {"action_type": "draw", "payload": {}}),
-        (
-            lambda c: c.send_play(["a"]),
-            {"action_type": "play", "payload": {"card_ids": ["a"]}},
-        ),
-        (lambda c: c.send_pass(), {"action_type": "pass", "payload": {}}),
     ],
-    ids=["send_action", "send_action no payload", "send_play", "send_pass"],
+    ids=["send_action", "send_action no payload"],
 )
 def test_client_sends_exact_action_envelope(send: Any, expected: dict) -> None:
     assert _sent_by_client(send) == {"type": "ACTION", "payload": expected}

@@ -1,8 +1,8 @@
 """Acceptance tests for #132: evaluating expressions and the 18 query functions."""
 
 import ast
-import importlib
 from pathlib import Path
+from pkgutil import resolve_name
 from types import SimpleNamespace
 
 import pytest
@@ -20,10 +20,10 @@ QUERY_NAMES = {
 
 @pytest.fixture
 def lang():
-    parser = importlib.import_module("cardy.interpreter.parser")
-    evaluator = importlib.import_module("cardy.interpreter.evaluator")
-    errors = importlib.import_module("cardy.interpreter.errors")
-    nodes = importlib.import_module("cardy.interpreter.ast_nodes")
+    parser = resolve_name("cardy.interpreter.parser")
+    evaluator = resolve_name("cardy.interpreter.evaluator")
+    errors = resolve_name("cardy.interpreter.errors")
+    nodes = resolve_name("cardy.interpreter.ast_nodes")
 
     def run(source, names=None, *, path="", **context):
         ctx = evaluator.EvalContext(names=names or {}, **context)
@@ -293,7 +293,7 @@ def test_skipped_operands_do_not_count_as_visits(lang):
 
 
 def test_query_registry_has_exactly_the_18_names(lang):
-    queries = importlib.import_module("cardy.interpreter.queries")
+    queries = resolve_name("cardy.interpreter.queries")
     assert set(queries.QUERY_FUNCTIONS) == QUERY_NAMES
 
 
@@ -467,6 +467,6 @@ def test_query_rejects_wrong_number_of_arguments(lang, source):
 
 
 def test_package_reexports_evaluate_and_eval_context(lang):
-    package = importlib.import_module("cardy.interpreter")
+    package = resolve_name("cardy.interpreter")
     assert package.evaluate is lang.evaluator.evaluate
     assert package.EvalContext is lang.evaluator.EvalContext

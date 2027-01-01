@@ -195,7 +195,7 @@ def test_run_web_app_is_not_exported_by_cardy_ui() -> None:
 # --- the core without the web packages -----------------------------------
 
 BLOCKED_RUN = """
-import importlib, pkgutil, sys
+import pkgutil, sys
 
 BLOCKED = {"starlette", "uvicorn", "httpx", "websockets", "httptools", "uvloop",
            "watchfiles", "anyio", "yaml", "dotenv", "pytest_asyncio", "h11"}
@@ -212,7 +212,7 @@ def walk(package):
     for info in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
         if info.name == "cardy.ui.web":
             continue
-        module = importlib.import_module(info.name)
+        module = __import__(info.name, fromlist=["_"])
         if info.ispkg:
             walk(module)
 

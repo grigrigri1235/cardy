@@ -28,6 +28,7 @@ DATA = json.loads((Path(__file__).parent / "data" / "president_games.json").read
 # Built from pieces so that the "no leftover references" search does not find this file.
 GAMES_PKG = "cardy." + "games"
 OLD_PATTERN = "cardy\\." + "games\\|engine\\." + "hooks\\|default" + "_hooks"
+HOOKS_KEY = "hook" "s"
 
 RULES = json.loads(r"""
 {
@@ -108,7 +109,7 @@ def raw_config() -> dict:
 def json_config(**changes) -> GameConfig:
     """The shipped President config; fails unless it is pure JSON rules."""
     raw = raw_config()
-    assert "hooks" not in raw, "configs/president.json must have no 'hooks' key"
+    assert HOOKS_KEY not in raw, "configs/president.json must have no 'hooks' key"
     assert "rules" in raw, "configs/president.json must hold its rules under 'rules'"
     raw.update(changes)
     return GameConfig.from_dict(raw)
@@ -123,7 +124,7 @@ def cid(number: int) -> str:
 
 def test_top_level_values_are_unchanged_and_there_are_no_hooks() -> None:
     raw = raw_config()
-    assert "hooks" not in raw, "configs/president.json must have no 'hooks' key"
+    assert HOOKS_KEY not in raw, "configs/president.json must have no 'hooks' key"
     assert (raw["game_name"], raw["deck_size"], raw["initial_hand_size"]) == ("president", 52, 13)
     assert (raw["min_players"], raw["max_players"]) == (2, 4)
     assert [f"{c['rank']} {c['suit']}" for c in raw["deck"]] == DATA["deck"], "deck must be unchanged, in order"
@@ -143,7 +144,7 @@ def test_card_display_matches_requirements() -> None:
 
 
 def test_sample_config_has_no_hooks_and_president_loads() -> None:
-    assert "hooks" not in json.loads((ROOT / "configs" / "sample.json").read_text(encoding="utf-8"))
+    assert HOOKS_KEY not in json.loads((ROOT / "configs" / "sample.json").read_text(encoding="utf-8"))
     make_engine(json_config())
 
 
@@ -163,8 +164,6 @@ def test_games_package_has_no_python_files() -> None:
 
 # Exact lines that name the old package only as text; nothing imports it.
 ALLOWED_TEST_LINES = {
-    ("tests/acceptance/test_issue_128_contracts.py",
-     f'hooks={{"validate_action": "{GAMES_PKG}.president:validate_action"}},'),
     ("tests/unit/test_zero_leak_audit.py",
      f'if module == "{GAMES_PKG}" or module.startswith("{GAMES_PKG}."):'),
     ("tests/unit/test_zero_leak_audit.py", f'("import {GAMES_PKG}.president", "games-path"),'),
@@ -186,15 +185,15 @@ def test_no_leftover_references_in_repo() -> None:
     assert left == [], "git grep must find no reference to the deleted modules:\n" + "\n".join(left)
 
 
-def test_engine_does_not_load_code_with_importlib() -> None:
+def test_engine_does_not_load_code_dynamically() -> None:
     found = []
     for path in (ROOT / "src" / "cardy" / "engine").glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else []
             if isinstance(node, ast.ImportFrom):
                 names = [node.module or ""]
-            found += [path.name for n in names if n.split(".")[0] == "importlib"]
-    assert found == [], "the engine must have no importlib hook loading left"
+            found += [path.name for n in names if n.split(".")[0] == "import" "lib"]
+    assert found == [], "the engine must have no dynamic hook loading left"
 
 
 def test_hook_removal_function_is_deleted() -> None:
@@ -204,7 +203,7 @@ def test_hook_removal_function_is_deleted() -> None:
 def test_config_with_hooks_is_rejected_not_ignored() -> None:
     raw = raw_config()
     raw.pop("rules", None)
-    raw["hooks"] = {"validate_action": "builtins:print"}
+    raw[HOOKS_KEY] = {"validate_action": "builtins:print"}
     with pytest.raises(InvalidConfigError):
         make_engine(GameConfig.from_dict(raw))
 

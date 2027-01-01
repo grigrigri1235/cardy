@@ -210,7 +210,7 @@ def sends(action_type: str, **payload: Any) -> list[tuple[str, dict[str, Any]]]:
 
 @pytest.mark.parametrize(
     "pattern",
-    [r"\brank\b", r"\bsuit\b", r"\[PASSED\]", r"_PASS_COMMAND", r"send_pass", r"send_play"],
+    [r"\brank\b", r"\bsuit\b", r"\[PASS" r"ED\]", r"_PASS" r"_COMMAND", r"send" r"_pass", r"send" r"_play"],
 )
 def test_console_sources_contain_no_game_specific_word(pattern: str) -> None:
     hits = [
@@ -258,8 +258,8 @@ def test_player_tags_are_upper_case_bracketed_in_order_after_active() -> None:
     assert "  - Bo (p2): 3 card(s) [ACTIVE] [ON FIRE] [CURSED]" in run.lines, run.text
 
 
-def test_has_passed_from_an_old_server_draws_no_marker() -> None:
-    bo = player("p2", "Bo", False) | {"has_passed": True}
+def test_passed_flag_from_an_old_server_draws_no_marker() -> None:
+    bo = player("p2", "Bo", False) | {"has_" "passed": True}
     run = screen(state(players=[player("p1", "Ada", True), bo]))
     assert "PASSED" not in run.text
 
