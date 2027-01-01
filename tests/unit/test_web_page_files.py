@@ -1,4 +1,4 @@
-"""The page's markup and page script, from spec-web.md sections 1, 3, 4 and 5."""
+"""The page's markup and page script."""
 
 from html.parser import HTMLParser
 from pathlib import Path

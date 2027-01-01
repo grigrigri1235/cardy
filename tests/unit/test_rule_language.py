@@ -1,4 +1,4 @@
-"""The interpreter takes the rule language of the design document, no older one."""
+"""The interpreter takes the current rule language and refuses older ones."""
 
 import copy
 
@@ -98,26 +98,23 @@ def refused(rules, path):
     assert path in str(caught.value)
 
 
-def test_the_documented_forms_load():
+def test_the_current_forms_load():
     assert validate_rules(config(RULES)) is None
 
 
 @pytest.mark.parametrize(
     "path, value, reported",
     [
-        # 3, 4, 5
         ("rules.vars", {"holder": None}, "rules.vars"),
         ("rules.turn", {"skip_tagged": "out"}, "rules.turn"),
         ("rules.setup", [], "rules.setup"),
         ("rules.setup", {}, "rules.setup.effects"),
         ("rules.setup.extra", 1, "rules.setup.extra"),
-        # 6, 7, 8
         (f"{PLAY}.kind", "other", f"{PLAY}.kind"),
         (f"{PLAY}.kind", "simple", f"{PLAY}.max_cards"),
         (f"{PLAY}.style", "bold", f"{PLAY}.style"),
         (f"{PLAY}.past_tense", ..., f"{PLAY}.past_tense"),
         (f"{PLAY}.past_tense", " ", f"{PLAY}.past_tense"),
-        # 9, 10, 11, 12
         (f"{PLAY}.guards", [], f"{PLAY}.guards"),
         (f"{GUARD}.check", "true", f"{GUARD}.check"),
         (f"{GUARD}.when", ..., f"{GUARD}.when"),
@@ -126,10 +123,8 @@ def test_the_documented_forms_load():
         (f"{GUARD}.error_type", "INVALID_CARD", f"{GUARD}.error_type"),
         (f"{GUARD}.message", "No.", f"{GUARD}.message"),
         (f"{GUARD}.error_message", ..., f"{GUARD}.error_message"),
-        # 13
         (f"{GUARD}.when", "in_ordering(card.size, 'sizes')", f"{GUARD}.when"),
         (f"{GUARD}.when", "order_index(card.size, 'sizes') == 0", f"{GUARD}.when"),
-        # 14
         (f"{PLAY}.effects[1].value", "player.player_id", f"{PLAY}.effects[1].value"),
         (f"{PLAY}.effects[1].value", "player_id", f"{PLAY}.effects[1].value"),
         (
@@ -137,16 +132,13 @@ def test_the_documented_forms_load():
             "removed_player.player_id",
             "rules.triggers.on_player_removed[1].value",
         ),
-        # 15
         (f"{PLAY}.effects[3].steps", "null", f"{PLAY}.effects[3].steps"),
         (f"{PLAY}.effects[3].steps", "true", f"{PLAY}.effects[3].steps"),
         (f"{PLAY}.effects[3].steps", "0", f"{PLAY}.effects[3].steps"),
-        # 16
         (f"{PLAY}.effects[2].then", [], f"{PLAY}.effects[2].then"),
         (f"{PLAY}.effects[2].else", [], f"{PLAY}.effects[2].else"),
         (f"{PLAY}.effects[2].if", "1", f"{PLAY}.effects[2].if"),
         (f"{PLAY}.effects[2]", {"if": "true"}, f"{PLAY}.effects[2].then"),
-        # 17, 18, 19
         (f"{PICK}.effects", [], f"{PICK}.effects"),
         (f"{PICK}.on_resolve", ..., f"{PICK}.on_resolve"),
         (f"{PICK}.options", [{"value": "red"}], f"{PICK}.options[0]"),
@@ -154,7 +146,6 @@ def test_the_documented_forms_load():
         (f"{PICK}.options", [], f"{PICK}.options"),
         (f"{PICK}.on_resolve[0].value", "option", f"{PICK}.on_resolve[0].value"),
         (f"{PICK}.on_cancel[0].player", "choice", f"{PICK}.on_cancel[0].player"),
-        # 20
         ("rules.public_state_view", {"holder": "1"}, "rules.public_state_view"),
         ("rules.public_state_view[0].label", ..., "rules.public_state_view[0].label"),
         ("rules.public_state_view[0].key", "", "rules.public_state_view[0].key"),
@@ -163,7 +154,6 @@ def test_the_documented_forms_load():
             [{"key": "a", "label": "A", "value": 1}] * 2,
             "rules.public_state_view[1].key",
         ),
-        # 21
         (f"{PLAY}.effects[3].count", 2, f"{PLAY}.effects[3].count"),
     ],
 )

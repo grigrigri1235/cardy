@@ -1,4 +1,4 @@
-"""The STATE_UPDATE shape of the design document (W1).
+"""The shape of the STATE_UPDATE message.
 
 The states are small stand-ins with the engine's attribute names, so this file
 does not depend on the engine package.
@@ -174,7 +174,7 @@ def _president():
 @pytest.mark.parametrize(
     ("state", "expected"), [(_taki(), TAKI_MESSAGE), (_president(), PRESIDENT_MESSAGE)]
 )
-def test_state_message_matches_the_document_example(state, expected):
+def test_state_message_matches_the_example(state, expected):
     assert serialize_state_for_player(state, "player-1") == json.loads(expected)
 
 

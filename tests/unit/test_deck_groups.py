@@ -1,4 +1,4 @@
-"""Deck forms and the shipped configs of the rule language alignment (#145)."""
+"""Deck forms and the shipped configs (#145)."""
 
 from __future__ import annotations
 
@@ -14,9 +14,7 @@ from cardy.contracts.errors import InvalidConfigError
 
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 
-# The blocks of the design document (sprint3_replan.html), copied by script.
-# The one comment in President's rules holds the on_player_removed list, and
-# card_display also has 'label_template' (Taki also 'symbol_maps').
+# The expected deck, rules and card_display of the shipped configs.
 
 PRESIDENT_DECK = r"""{ "groups":[{ "cartesian":{ "suit":["clubs","diamonds","hearts","spades"],
     "rank":["2","3","4","5","6","7","8","9","10","J","Q","K","A"] }, "copies":1 }] }"""
@@ -103,7 +101,7 @@ _EXPECTED = {
 
 
 @pytest.mark.parametrize("name", sorted(_EXPECTED))
-def test_shipped_config_holds_the_document_blocks(name: str) -> None:
+def test_shipped_config_holds_the_expected_blocks(name: str) -> None:
     data = json.loads((_CONFIGS / f"{name}.json").read_text(encoding="utf-8"))
     deck, rules, display = (json.loads(text) for text in _EXPECTED[name])
     assert data["deck"] == deck

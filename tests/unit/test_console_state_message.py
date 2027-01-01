@@ -1,4 +1,4 @@
-"""The console reads the new state message (W2)."""
+"""The console reads the new state message."""
 
 from __future__ import annotations
 
