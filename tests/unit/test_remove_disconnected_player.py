@@ -252,6 +252,7 @@ def test_lobby_disconnect_direct_removes_player_promotes_host_and_broadcasts() -
                         ],
                         "min_players": 2,
                         "max_players": 4,
+                        "game_name": "disconnect-test",
                     }
                     assert msg_s1 == {"type": "LOBBY_UPDATE", "payload": expected_after_carol}
                     assert msg_s2 == {"type": "LOBBY_UPDATE", "payload": expected_after_carol}
@@ -275,6 +276,7 @@ def test_lobby_disconnect_direct_removes_player_promotes_host_and_broadcasts() -
                             ],
                             "min_players": 2,
                             "max_players": 4,
+                            "game_name": "disconnect-test",
                         },
                     }
 
@@ -298,6 +300,7 @@ def test_lobby_host_disconnect_with_host_token_does_not_promote_non_host() -> No
                 "players": [{"player_id": "player-2", "username": "Bob", "is_host": False}],
                 "min_players": 2,
                 "max_players": 4,
+                "game_name": "disconnect-test",
             }
             assert lobby.host_id is None
             bob_conn = server.get_connection_by_player("player-2")

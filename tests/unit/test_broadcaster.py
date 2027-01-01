@@ -220,6 +220,7 @@ def test_broadcast_lobby_pushes_only_to_joined_clients_and_updates_on_join() -> 
                     "players": [{"player_id": "player-1", "username": "Alice", "is_host": True}],
                     "min_players": 2,
                     "max_players": 4,
+                    "game_name": "broadcaster-test",
                 }
 
                 with CardyClient() as c2:
@@ -236,6 +237,7 @@ def test_broadcast_lobby_pushes_only_to_joined_clients_and_updates_on_join() -> 
                         ],
                         "min_players": 2,
                         "max_players": 4,
+                        "game_name": "broadcaster-test",
                     }
                     assert c1_lobby.payload == expected
                     assert c2_lobby.payload == expected
