@@ -6,7 +6,7 @@ import itertools
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import MappingProxyType
@@ -38,7 +38,7 @@ _KNOWN_FIELDS = frozenset(
 )
 
 
-_GROUP_KEYS = ("attributes", "for_each", "copies")
+_GROUP_KEYS = ("cartesian", "cards", "copies")
 
 _TEMPLATE_KEYS = ("corner_template", "center_template", "short_template", "label_template")
 _MAP_KEYS = ("display_maps", "center_maps", "symbol_maps", "badge_map")
@@ -74,6 +74,15 @@ def _check_card_attribute(where: str, name: Any, attr: Any) -> None:
         )
 
 
+def _check_card(where: str, card: Any) -> None:
+    if not isinstance(card, Mapping):
+        raise InvalidConfigError(f"{where} must be an object, got {type(card).__name__}.")
+    if not card:
+        raise InvalidConfigError(f"{where} must not be empty.")
+    for name, attr in card.items():
+        _check_card_attribute(where, name, attr)
+
+
 def _deck_size_error(deck_size: int, count: int) -> InvalidConfigError:
     return InvalidConfigError(
         f"Config field 'deck_size' ({deck_size}) must equal the number "
@@ -81,46 +90,46 @@ def _deck_size_error(deck_size: int, count: int) -> InvalidConfigError:
     )
 
 
-def _parse_group(
-    where: str, group: Any
-) -> tuple[Mapping[str, str], Mapping[str, Any], int]:
-    """Check one deck group and return its (attributes, for_each, copies)."""
+def _parse_group(where: str, group: Any) -> tuple[int, Iterable[Mapping[str, str]], int]:
+    """Check one deck group and return its (size, cards, copies).
+
+    ``cards`` is lazy for a ``cartesian`` group, and ``size`` counts one copy.
+    """
     if not isinstance(group, Mapping):
         raise InvalidConfigError(f"{where} must be an object, got {type(group).__name__}.")
     unknown = sorted(str(key) for key in group if key not in _GROUP_KEYS)
     if unknown:
         raise InvalidConfigError(f"{where} has unknown key(s): {', '.join(unknown)}.")
-    if "attributes" not in group and "for_each" not in group:
-        raise InvalidConfigError(f"{where} needs 'attributes' or 'for_each'.")
-    for key in ("attributes", "for_each"):
-        if key in group and (not isinstance(group[key], Mapping) or not group[key]):
-            raise InvalidConfigError(f"{where}.{key} must be a non-empty object.")
-
-    attributes = group.get("attributes", {})
-    for name, attr in attributes.items():
-        _check_card_attribute(f"{where}.attributes", name, attr)
-
-    for_each = group.get("for_each", {})
-    for name, values in for_each.items():
-        if not isinstance(values, (list, tuple)) or not values:
-            raise InvalidConfigError(
-                f"{where}.for_each attribute '{name}' must be a non-empty list."
-            )
-        for attr in values:
-            _check_card_attribute(f"{where}.for_each", name, attr)
-        if len(set(values)) != len(values):
-            raise InvalidConfigError(f"{where}.for_each attribute '{name}' repeats a value.")
-
-    both = sorted(set(attributes) & set(for_each))
-    if both:
-        raise InvalidConfigError(
-            f"{where} sets {', '.join(both)} in both 'attributes' and 'for_each'."
-        )
+    if ("cartesian" in group) == ("cards" in group):
+        raise InvalidConfigError(f"{where} needs exactly one of 'cartesian' or 'cards'.")
 
     copies = group.get("copies", 1)
     if isinstance(copies, bool) or not isinstance(copies, int) or copies < 1:
         raise InvalidConfigError(f"{where}.copies must be an integer >= 1, got {copies!r}.")
-    return attributes, for_each, copies
+
+    if "cards" in group:
+        cards = group["cards"]
+        if not isinstance(cards, (list, tuple)) or not cards:
+            raise InvalidConfigError(f"{where}.cards must be a non-empty list.")
+        for index, card in enumerate(cards):
+            _check_card(f"{where}.cards[{index}]", card)
+        return len(cards), cards, copies
+
+    cartesian = group["cartesian"]
+    if not isinstance(cartesian, Mapping) or not cartesian:
+        raise InvalidConfigError(f"{where}.cartesian must be a non-empty object.")
+    for name, values in cartesian.items():
+        if not isinstance(values, (list, tuple)) or not values:
+            raise InvalidConfigError(f"{where}.cartesian.{name} must be a non-empty list.")
+        for attr in values:
+            _check_card_attribute(f"{where}.cartesian", name, attr)
+        if len(set(values)) != len(values):
+            raise InvalidConfigError(f"{where}.cartesian.{name} repeats a value.")
+    combinations = (
+        dict(zip(cartesian, combination))
+        for combination in itertools.product(*cartesian.values())
+    )
+    return math.prod(len(values) for values in cartesian.values()), combinations, copies
 
 
 def _expand_groups(groups: Any, deck_size: int) -> tuple[Mapping[str, str], ...]:
@@ -128,18 +137,14 @@ def _expand_groups(groups: Any, deck_size: int) -> tuple[Mapping[str, str], ...]
         raise InvalidConfigError("Config field 'deck.groups' must be a non-empty list.")
     parsed = [_parse_group(f"deck.groups[{i}]", group) for i, group in enumerate(groups)]
     # Compare the count first, so that a huge 'copies' is never expanded.
-    count = sum(
-        copies * math.prod(len(values) for values in for_each.values())
-        for _, for_each, copies in parsed
-    )
+    count = sum(size * copies for size, _, copies in parsed)
     if count != deck_size:
         raise _deck_size_error(deck_size, count)
 
     cards: list[Mapping[str, str]] = []
-    for attributes, for_each, copies in parsed:
-        for combination in itertools.product(*for_each.values()):
-            card = MappingProxyType({**attributes, **dict(zip(for_each, combination))})
-            cards.extend([card] * copies)
+    for _, group_cards, copies in parsed:
+        for card in group_cards:
+            cards.extend([MappingProxyType(dict(card))] * copies)
     return tuple(cards)
 
 
@@ -157,14 +162,7 @@ def _normalize_deck(value: Any, deck_size: int) -> tuple[Mapping[str, str], ...]
         raise InvalidConfigError("Config field 'deck' must not be empty.")
     cards: list[Mapping[str, str]] = []
     for index, card in enumerate(value):
-        if not isinstance(card, Mapping):
-            raise InvalidConfigError(
-                f"Deck entry {index} must be an object, got {type(card).__name__}."
-            )
-        if not card:
-            raise InvalidConfigError(f"Deck entry {index} must not be empty.")
-        for name, attr in card.items():
-            _check_card_attribute(f"Deck entry {index}", name, attr)
+        _check_card(f"Deck entry {index}", card)
         cards.append(MappingProxyType(dict(card)))
     if len(cards) != deck_size:
         raise _deck_size_error(deck_size, len(cards))
@@ -303,6 +301,8 @@ class GameConfig:
     ``[{"shape": "circle", "size": "2"}, ...]``. Each entry is a non-empty
     object of non-empty string attributes (no ``card_id``). A JSON file may
     give ``{"groups": [...]}`` instead, which is expanded to that list here.
+    A group has ``cartesian`` (attribute to values, one card per combination)
+    or ``cards`` (card objects), and optionally ``copies``.
     ``None`` means blank cards. ``rules`` is an optional object
     that is only frozen here; the rule interpreter validates its content.
     ``card_display`` optionally says how cards look; it is checked here.
