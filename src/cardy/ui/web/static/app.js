@@ -10,6 +10,7 @@ import { renderZone } from "./renderers/zones.js";
 const $ = (id) => document.getElementById(id);
 const token = new URLSearchParams(location.search).get("token") ?? "";
 const RETRY_MS = 1000;
+const NOTICE_MS = 2600;
 
 const handlers = new Map();
 const lastMessages = {};
@@ -21,6 +22,8 @@ let table = null; // last state, in the canonical shape
 let gameOver = false;
 let playWith = null; // sends an offered action with given cards
 let toastTimer = 0;
+let noticeTimer = 0;
+let lastOffered = []; // the buttons that stay, disabled, while others act
 
 export function registerMessageHandler(type, fn) {
   const entry = { fn };
@@ -36,7 +39,8 @@ export function registerMessageHandler(type, fn) {
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 export function isCanonicalState(raw) {
-  return isObject(raw) && isObject(raw.zones) && isObject(raw.public_state);
+  return isObject(raw) && Array.isArray(raw.zones) && isObject(raw.public_state)
+    && isObject(raw.you) && Array.isArray(raw.you.available_actions);
 }
 
 // ---- Small helpers ----
@@ -62,10 +66,28 @@ function hideError() {
   $("error-toast").hidden = true;
 }
 
+function showNotice(message) {
+  const notice = $("notice");
+  notice.textContent = message;
+  notice.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(hideNotice, NOTICE_MS);
+}
+
+function hideNotice() {
+  $("notice").hidden = true;
+}
+
+// Leaving is offered at the table only, and only while the game runs.
+function showLeave() {
+  $("table-leave").hidden = $("screen-table").hidden || gameOver || table?.phase === "FINISHED";
+}
+
 function showScreen(id) {
   for (const screen of ["screen-start", "screen-lobby", "screen-table"]) {
     $(screen).hidden = screen !== id;
   }
+  showLeave();
 }
 
 function setLed(connected) {
@@ -75,12 +97,36 @@ function setLed(connected) {
 // While a dialog is open, the page behind it takes no clicks or keys. The top
 // bar and the drawer stay usable.
 function holdPage() {
-  const dialog = ["overlay-game-over", "modal-choice"].map($).find((node) => !node.hidden);
+  const dialog = ["modal-leave", "overlay-game-over", "modal-choice"]
+    .map($).find((node) => !node.hidden);
   document.querySelector("main").inert = Boolean(dialog);
-  if (dialog && !dialog.contains(document.activeElement)
-      && !$("drawer-wire").contains(document.activeElement)) {
-    dialog.querySelector("button")?.focus();
+  $("modal-choice").inert = !$("modal-leave").hidden;
+  const active = document.activeElement;
+  const usable = [document.querySelector(".topbar"), $("drawer-wire")]
+    .some((node) => node.contains(active)) && !active.hidden;
+  if (dialog && !dialog.contains(active) && !usable) {
+    // Leaving is the one dialog where the first button is not the safe one.
+    (dialog.querySelector("#leave-cancel") ?? dialog.querySelector("button"))?.focus();
   }
+}
+
+function openLeave() {
+  $("leave-text").textContent = session.is_host
+    ? "You host this game. Leaving ends it for everyone."
+    : "Leave the game? The others play on.";
+  $("modal-leave").hidden = false;
+  holdPage();
+  $("leave-cancel").focus();
+}
+
+function closeLeave() {
+  $("modal-leave").hidden = true;
+  holdPage();
+}
+
+function cancelLeave() {
+  closeLeave();
+  $("table-leave").focus();
 }
 
 const context = () => ({
@@ -105,6 +151,35 @@ function playerName(id) {
   return table?.players?.find((p) => p.player_id === id)?.username ?? id ?? "Someone";
 }
 
+// Forgets everything that belongs to the game that was on the page.
+function clearGame() {
+  table = null;
+  playWith = null;
+  lastOffered = [];
+  selectedIds.clear();
+  closeChoice();
+  closeLeave();
+  hideNotice();
+  for (const id of [
+    "game-name", "opponents", "last-action", "zones", "public-state-bar", "you-name",
+    "you-tags", "turn-banner", "selection-hint", "actions-bar", "hand",
+    "lobby-game-name", "lobby-players",
+  ]) $(id).replaceChildren();
+  delete $("turn-banner").dataset.turn;
+  for (const type of Object.keys(lastMessages)) {
+    if (type !== "SESSION_INFO" && type !== "LOCAL_DISCONNECT") delete lastMessages[type];
+  }
+  drawWire();
+}
+
+// Back to the start screen, ready to host or join again.
+function showStart() {
+  clearGame();
+  hideError();
+  showScreen("screen-start");
+  $("host-config").focus();
+}
+
 // ---- Talking to the local web server ----
 
 async function api(path, { method = "POST", body } = {}) {
@@ -116,7 +191,7 @@ async function api(path, { method = "POST", body } = {}) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(data?.error?.message ?? `Request failed (${response.status}).`);
+    throw new Error(data?.message ?? `Request failed (${response.status}).`);
   }
   return data;
 }
@@ -150,8 +225,7 @@ function connect() {
     // Only report the first loss, not every failed retry.
     if (!gameOver && (refused || session.connected || $("screen-start").hidden)) {
       session = { connected: false, player_id: null };
-      closeChoice();
-      showScreen("screen-start");
+      showStart();
       showError(refused
         ? "The Cardy program refused this page. Open the address it printed."
         : "Lost the connection to the Cardy program.", { stay: true });
@@ -173,29 +247,25 @@ const builtIn = {
   SESSION_INFO(info) {
     session = info;
     setLed(info.connected);
-    $("lobby-address").textContent = info.host ? `${info.host}:${info.port}` : "";
-    selectedIds.clear();
-    closeChoice();
+    $("lobby-address").textContent = info.join_address ?? "";
     if (info.connected) {
       // A new session may be another player: forget what the last one received.
-      for (const type of Object.keys(lastMessages)) {
-        if (type !== "SESSION_INFO") delete lastMessages[type];
-      }
-      drawWire();
       gameOver = false;
-      table = null;
+      clearGame();
       $("overlay-game-over").hidden = true;
       hideError();
       holdPage();
     } else {
       if ($("overlay-game-over").hidden) gameOver = false;
-      showScreen("screen-start");
+      // Not on the first load, which is on the start screen already.
+      if ($("screen-start").hidden) showStart();
     }
   },
 
   LOBBY_UPDATE(lobby) {
     if (lobby.phase !== "LOBBY") return;
     $("lobby-game-name").textContent = lobby.game_name ?? "Lobby";
+    $("game-name").textContent = lobby.game_name ?? "";
     $("lobby-players").replaceChildren(...lobby.players.map((player) => {
       const notes = [player.is_host && "host", player.player_id === session.player_id && "you"]
         .filter(Boolean).join(", ");
@@ -213,6 +283,7 @@ const builtIn = {
       showError("The server sent a table that this page cannot read.");
       return;
     }
+    const before = table;
     table = raw;
     const held = new Set(table.you.hand.map((card) => card.card_id));
     for (const id of selectedIds) if (!held.has(id)) selectedIds.delete(id);
@@ -220,6 +291,7 @@ const builtIn = {
     const focus = focusedControl();
     drawTable();
     restoreFocus(focus);
+    noticeChanges(before, table);
   },
 
   ERROR(error) {
@@ -229,8 +301,13 @@ const builtIn = {
   GAME_OVER(result) {
     gameOver = true;
     hideError();
+    closeLeave();
     closeChoice();
-    if (table) drawActions();
+    showLeave();
+    if (table) {
+      drawActions();
+      drawHint();
+    }
     $("game-over-winner").textContent = winnerText(result.winner_username);
     $("game-over-reason").textContent = words(result.reason ?? "");
     $("overlay-game-over").hidden = false;
@@ -241,9 +318,8 @@ const builtIn = {
     setLed(false);
     if (info.after_game_over || gameOver) return;
     session = { ...session, connected: false };
-    closeChoice();
-    showScreen("screen-start");
-    showError(info.reason || "Lost the connection to the game server.", { stay: true });
+    showStart();
+    showError("The game ended: the host left or the connection was lost.", { stay: true });
   },
 };
 
@@ -262,28 +338,78 @@ function receive(message) {
 }
 
 function drawWire() {
-  if (!$("drawer-wire").hidden) $("wire-json").textContent = JSON.stringify(lastMessages, null, 2);
+  if ($("drawer-wire").hidden) return;
+  // The state is what the drawer is opened for, so it comes first.
+  const { STATE_UPDATE, ...others } = lastMessages;
+  const ordered = STATE_UPDATE ? { STATE_UPDATE, ...others } : others;
+  $("wire-json").textContent = JSON.stringify(ordered, null, 2);
 }
 
 // ---- Drawing the table ----
 
-function drawActions() {
-  playWith = renderActions($("actions-bar"), table.you.available_actions, context());
+// The actions to show and their context: the offered ones, or else the last
+// offered ones, disabled.
+function offer() {
+  const offered = table.you.available_actions;
+  if (offered.length) {
+    lastOffered = offered;
+    return [offered, context()];
+  }
+  return [lastOffered, { ...context(), disabled: true }];
 }
 
-// The card element is not redrawn here, or a double-click would be lost.
-function toggleCard(card, node) {
+function drawActions() {
+  playWith = renderActions($("actions-bar"), ...offer());
+}
+
+const takesCards = (action) => action.kind === "card_selection";
+
+const shortLabel = (card) => card.display?.short_label || card.card_id;
+
+const holderId = () => table.pending_choice?.player_id ?? table.active_player_id;
+
+// Whether this action could be sent with the selected cards.
+function takesSelection(action) {
+  return takesCards(action)
+    && selectedIds.size >= (action.min_cards ?? 0)
+    && selectedIds.size <= (action.max_cards ?? Infinity)
+    && [...selectedIds].every((id) => action.playable_card_ids.includes(id));
+}
+
+function hintText() {
+  if (gameOver || table.phase === "FINISHED") return "";
+  if (holderId() !== table.you.player_id) return `Waiting for ${playerName(holderId())}`;
+  if (!selectedIds.size) return "Select a card";
+  const labels = table.you.hand.filter((card) => selectedIds.has(card.card_id)).map(shortLabel);
+  const taken = table.you.available_actions.some(takesSelection);
+  return `Selected: ${labels.join(", ")}${taken ? "" : " (no action takes this selection)"}`;
+}
+
+function drawHint() {
+  $("selection-hint").textContent = hintText();
+}
+
+// The card elements are not redrawn here, or a double-click would be lost.
+function toggleCard(card) {
   if (gameOver) return;
-  const selected = !selectedIds.delete(card.card_id);
-  if (selected) selectedIds.add(card.card_id);
-  node.classList.toggle("selected", selected);
-  node.setAttribute("aria-pressed", String(selected));
-  updateActions($("actions-bar"), table.you.available_actions, context());
+  if (!selectedIds.delete(card.card_id)) {
+    const several = table.you.available_actions
+      .some((a) => takesCards(a) && a.max_cards > 1);
+    if (!several) selectedIds.clear();
+    selectedIds.add(card.card_id);
+  }
+  for (const node of $("hand").children) {
+    const selected = selectedIds.has(node.dataset.cardId);
+    node.classList.toggle("selected", selected);
+    node.setAttribute("aria-pressed", String(selected));
+  }
+  drawHint();
+  updateActions($("actions-bar"), ...offer());
 }
 
 function quickPlay(card) {
-  const action = table.you.available_actions
-    .find((a) => a.max_cards === 1 && a.playable_card_ids.includes(card.card_id));
+  const action = table.you.available_actions.find((a) =>
+    takesCards(a) && a.max_cards === 1 && a.playable_card_ids.includes(card.card_id));
   if (action) playWith(action.action_type, [card.card_id]);
 }
 
@@ -315,45 +441,84 @@ function restoreFocus(focus) {
 function lastActionText(last) {
   if (!last) return "";
   const name = last.username || playerName(last.player_id);
-  const text = last.summary || `${name} ${last.action_type}`;
-  const labels = (last.cards ?? []).map((c) => c.display?.short_label || c.card_id);
-  return labels.length ? `${text} (${labels.join(", ")})` : text;
+  const labels = (last.cards ?? []).map(shortLabel).join(", ");
+  return [name, last.summary || last.action_type, labels].filter(Boolean).join(" ");
+}
+
+// Says what the new table no longer shows: a player, or a stack of cards.
+function noticeChanges(before, after) {
+  if (!before) return;
+  const here = new Set(after.players.map((p) => p.player_id));
+  const lines = before.players
+    .filter((p) => !here.has(p.player_id))
+    .map((p) => `${p.username} left the game`);
+  for (const zone of after.zones) {
+    const old = before.zones.find((z) => z.zone_id === zone.zone_id);
+    if (zone.layout === "stack" && zone.count === 0 && old?.count > 0) {
+      lines.push(`${zone.label} cleared`);
+    }
+  }
+  if (lines.length) showNotice(lines.join(". "));
+}
+
+function seat(player) {
+  const count = player.card_count ?? "?";
+  const state = player.is_active ? "acting" : "waiting";
+  const node = el("div");
+  node.dataset.playerId = player.player_id;
+  node.setAttribute("role", "group");
+  node.setAttribute("aria-label", [
+    player.username, `${count} ${count === 1 ? "card" : "cards"}`, state,
+    ...(player.tags ?? []),
+  ].join(", "));
+  if (player.is_active) node.setAttribute("aria-current", "true");
+  const back = el("span", "card-back");
+  back.setAttribute("aria-hidden", "true");
+  node.append(
+    el("span", "seat-name", player.username),
+    back,
+    el("span", "seat-count", String(count)),
+    el("span", "seat-state", state.toUpperCase()),
+  );
+  renderTags(node, player.tags);
+  return node;
 }
 
 function drawTable() {
   const me = table.you.player_id;
-  const holder = table.pending_choice?.player_id ?? table.active_player_id;
+
+  $("game-name").textContent = table.game_name ?? "";
+  $("you-name").textContent = table.you.username;
+  $("you-tags").replaceChildren();
+  renderTags($("you-tags"), table.players.find((p) => p.player_id === me)?.tags);
 
   const banner = $("turn-banner");
-  if (table.phase === "FINISHED") banner.textContent = "Game finished";
-  else banner.textContent = holder === me ? "Your turn" : `${playerName(holder)}'s turn`;
-  renderTags(banner, table.players.find((p) => p.player_id === me)?.tags);
+  const finished = table.phase === "FINISHED";
+  const mine = !finished && holderId() === me;
+  banner.dataset.turn = mine ? "mine" : "waiting";
+  if (finished) banner.textContent = "Game finished";
+  else banner.textContent = mine ? "Your turn" : `Turn: ${playerName(holderId())}`;
 
   renderPublicState($("public-state-bar"), table.public_state);
-
-  $("opponents").replaceChildren(...table.players.filter((p) => p.player_id !== me).map((p) => {
-    const node = el("div");
-    node.dataset.playerId = p.player_id;
-    if (p.is_active) node.setAttribute("aria-current", "true");
-    node.append(el("div", "", p.username), el("div", "", `${p.card_count} card(s)`));
-    renderTags(node, p.tags);
-    return node;
-  }));
-
-  $("zones").replaceChildren(
-    ...Object.entries(table.zones).map(([name, zone]) => renderZone(name, zone)));
-
+  $("opponents").replaceChildren(...table.players.filter((p) => p.player_id !== me).map(seat));
+  $("zones").replaceChildren(...table.zones.map((zone) => renderZone(zone)));
   $("last-action").textContent = lastActionText(table.last_action);
 
   const playable = new Set(table.you.available_actions.flatMap((a) => a.playable_card_ids));
-  $("hand").replaceChildren(...table.you.hand.map((card) => renderCard(card, {
-    playable: playable.has(card.card_id),
-    selected: selectedIds.has(card.card_id),
-    onSelect: toggleCard,
-    onQuickPlay: quickPlay,
-  })));
+  $("hand").style.setProperty("--n", table.you.hand.length);
+  $("hand").replaceChildren(...table.you.hand.map((card, index) => {
+    const node = renderCard(card, {
+      playable: playable.has(card.card_id),
+      selected: selectedIds.has(card.card_id),
+      onSelect: toggleCard,
+      onQuickPlay: quickPlay,
+    });
+    node.style.setProperty("--i", index);
+    return node;
+  }));
 
   drawActions();
+  drawHint();
   drawChoice();
 }
 
@@ -366,8 +531,9 @@ async function loadConfigs() {
     const { configs, defaults } = await api("/api/configs", { method: "GET" });
     $("host-config").replaceChildren(...configs.map((config) => {
       const option = el("option", "",
-        `${config.game_name} (${config.name}, ${config.min_players}-${config.max_players} players)`);
-      option.value = config.name;
+        `${config.game_name} (${config.min_players}-${config.max_players} players, `
+        + `deck ${config.deck_size}, hand ${config.initial_hand_size})`);
+      option.value = config.path;
       return option;
     }));
     hostDefaults = { bind_host: defaults.bind_host, bind_port: defaults.bind_port };
@@ -394,7 +560,7 @@ function onSubmit(formId, buttonId, path, body) {
 }
 
 onSubmit("host-form", "host-submit", "/api/host", () => ({
-  config: $("host-config").value,
+  config_path: $("host-config").value,
   username: $("host-username").value.trim(),
   ...hostDefaults,
 }));
@@ -408,6 +574,13 @@ onSubmit("join-form", "join-submit", "/api/join", () => ({
 $("lobby-start").addEventListener("click", () => send("START_GAME"));
 $("lobby-leave").addEventListener("click", () => send("LEAVE"));
 $("error-toast").addEventListener("click", hideError);
+$("table-leave").addEventListener("click", openLeave);
+$("leave-cancel").addEventListener("click", cancelLeave);
+// The server answers with a SESSION_INFO that brings the start screen.
+$("leave-confirm").addEventListener("click", () => {
+  closeLeave();
+  send("LEAVE");
+});
 
 $("game-over-close").addEventListener("click", async () => {
   $("overlay-game-over").hidden = true;
@@ -429,14 +602,21 @@ function showWire(open) {
 $("wire-toggle").addEventListener("click", () => showWire($("drawer-wire").hidden));
 
 window.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || $("drawer-wire").hidden) return;
-  showWire(false);
-  $("wire-toggle").focus();
+  if (event.key !== "Escape") return;
+  if (!$("modal-leave").hidden) {
+    cancelLeave();
+  } else if (!$("drawer-wire").hidden) {
+    showWire(false);
+    $("wire-toggle").focus();
+  }
 });
 
-window.addEventListener("pagehide", () => {
-  navigator.sendBeacon(`/api/shutdown?token=${encodeURIComponent(token)}`);
-});
-
-loadConfigs();
-connect();
+if (token) {
+  window.addEventListener("pagehide", () => {
+    navigator.sendBeacon(`/api/shutdown?token=${encodeURIComponent(token)}`);
+  });
+  loadConfigs();
+  connect();
+} else {
+  showError("Open the address the Cardy program printed.", { stay: true });
+}

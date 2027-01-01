@@ -11,10 +11,13 @@
 <body>
   <header class="topbar">
     <h1>Cardy</h1>
+    <span id="game-name"></span>
     <span id="connection-led" data-state="disconnected" role="status"></span>
+    <button type="button" id="table-leave" class="secondary" hidden>Leave</button>
     <button type="button" id="wire-toggle" class="secondary" aria-controls="drawer-wire" aria-expanded="false">{ } WIRE JSON</button>
   </header>
 
+  <div class="workspace">
   <main>
     <section id="screen-start" class="screen">
       <form id="host-form" class="panel">
@@ -52,21 +55,46 @@
     </section>
 
     <section id="screen-table" class="screen" hidden>
-      <div id="turn-banner" role="status"></div>
-      <div id="choice-banner" role="status" hidden></div>
-      <div id="public-state-bar"></div>
-      <div id="opponents"></div>
-      <div id="zones"></div>
-      <p id="last-action" aria-live="polite"></p>
-      <div id="hand"></div>
-      <div id="actions-bar"></div>
+      <div class="felt">
+        <div id="opponents"></div>
+        <div id="center">
+          <p id="last-action" aria-live="polite"></p>
+          <div id="choice-banner" role="status" hidden></div>
+          <div id="zones"></div>
+          <div id="public-state-bar"></div>
+        </div>
+        <div id="dock">
+          <span id="you-name"></span>
+          <span id="you-tags"></span>
+          <div id="turn-banner" role="status"></div>
+          <p id="selection-hint"></p>
+          <div id="actions-bar"></div>
+        </div>
+        <div id="hand"></div>
+      </div>
     </section>
   </main>
+
+  <aside id="drawer-wire" aria-label="Wire JSON" hidden>
+    <h2>Wire JSON</h2>
+    <pre id="wire-json" tabindex="0"></pre>
+  </aside>
+  </div>
 
   <div id="modal-choice" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="choice-prompt" hidden>
     <div class="panel dialog">
       <h2 id="choice-prompt"></h2>
       <div id="choice-options" class="buttons"></div>
+    </div>
+  </div>
+
+  <div id="modal-leave" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="leave-text" hidden>
+    <div class="panel dialog">
+      <p id="leave-text"></p>
+      <div class="buttons">
+        <button type="button" id="leave-confirm">Leave</button>
+        <button type="button" id="leave-cancel" class="secondary">Cancel</button>
+      </div>
     </div>
   </div>
 
@@ -79,11 +107,7 @@
     </div>
   </div>
 
-  <aside id="drawer-wire" aria-label="Wire JSON" hidden>
-    <h2>Wire JSON</h2>
-    <pre id="wire-json" tabindex="0"></pre>
-  </aside>
-
+  <div id="notice" role="status" hidden></div>
   <div id="error-toast" role="alert" hidden></div>
 </body>
 </html>
