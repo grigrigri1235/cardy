@@ -106,7 +106,8 @@ def test_real_game_over_and_leave_show_no_hidden_cards() -> None:
         card = engine.get_state().players[0].hand.cards[0].card_id
         players[0].action("play", {"card_ids": [card]})
         for player in players:
-            over = player.expect("GAME_OVER")  # no last STATE_UPDATE before it
+            assert player.expect("STATE_UPDATE")["phase"] == "FINISHED"
+            over = player.expect("GAME_OVER")
             assert set(over) == {"phase", "reason", "winner_id", "winner_username"}
             assert over == {
                 "phase": "FINISHED", "reason": "empty_hand",
@@ -188,6 +189,7 @@ def test_scripted_game_over_carries_no_state() -> None:
         seen = [len(p.raw) for p in players]
         players[0].action("pass")
         for i, player in enumerate(players):
+            assert player.expect("STATE_UPDATE")["phase"] == "FINISHED"
             assert set(player.expect("GAME_OVER")) == {
                 "phase", "reason", "winner_id", "winner_username",
             }

@@ -28,6 +28,11 @@ PORT = 8765
 ORIGIN = f"http://127.0.0.1:{PORT}"
 AUTH = {"X-Cardy-Token": TOKEN, "Origin": ORIGIN}
 INFO = {"type": "SESSION_INFO", "payload": {"connected": False}}
+JOINED = {
+    "player_id": "player-1", "username": "a", "host": "127.0.0.1", "port": 5,
+    "join_address": "127.0.0.1:5", "is_host": False,
+}
+HOSTED = {**JOINED, "is_host": True, "game_name": "sample"}
 
 
 class Bridge:
@@ -36,17 +41,17 @@ class Bridge:
         self.error = None
         self.browsers = []
 
-    def _record(self, *call):
+    def _record(self, result, *call):
         self.calls.append(call)
         if self.error:
             raise self.error
-        return {"connected": True}
+        return dict(result)
 
     def host(self, path, username, **kwargs):
-        return self._record("host", Path(path).name, username, kwargs)
+        return self._record(HOSTED, "host", Path(path).name, username, kwargs)
 
     def join(self, host, port, username):
-        return self._record("join", host, port, username)
+        return self._record(JOINED, "join", host, port, username)
 
     def disconnect(self):
         self.calls.append(("disconnect",))
@@ -84,22 +89,22 @@ def static(tmp_path, monkeypatch):
 
 def make(bridge, **kwargs):
     kwargs.setdefault("config_dir", ROOT / "configs")
-    app = server.create_app(bridge, token=TOKEN, port=PORT, **kwargs)
+    app = server.create_web_app(bridge, token=TOKEN, port=PORT, **kwargs)
     return TestClient(app, base_url=ORIGIN)
 
 
-def test_page_needs_token_and_refuses_wrong_origin(bridge):
+def test_page_needs_no_token_and_refuses_wrong_origin(bridge):
     client = make(bridge)
     assert client.get(f"/?token={TOKEN}").text == "<p>page</p>"
-    assert client.get("/").json()["error"]["code"] == "UNAUTHORIZED"
-    assert client.get("/?token=%C3%A9").status_code == 401
+    assert client.get("/").text == "<p>page</p>"
+    assert client.get("/api/configs?token=%C3%A9").status_code == 401
     wrong = client.get(f"/?token={TOKEN}", headers={"Origin": "http://evil.test"})
     assert wrong.status_code == 403
-    assert wrong.json()["error"]["code"] == "FORBIDDEN_ORIGIN"
+    assert wrong.json()["code"] == "FORBIDDEN_ORIGIN"
     local = {"Origin": f"http://localhost:{PORT}"}
     assert client.get(f"/?token={TOKEN}", headers=local).status_code == 200
     # The header counts when both are sent.
-    bad = client.get(f"/?token={TOKEN}", headers={"X-Cardy-Token": "x"})
+    bad = client.get(f"/api/configs?token={TOKEN}", headers={"X-Cardy-Token": "x"})
     assert bad.status_code == 401
 
 
@@ -157,10 +162,17 @@ def test_post_needs_an_allowed_origin(bridge):
 def test_configs(bridge):
     client = make(bridge, default_bind_port=9, default_join_host="j")
     data = client.get("/api/configs", headers=AUTH).json()
-    assert [c["name"] for c in data["configs"]] == [
-        "president.json", "sample.json", "taki.json"
+    assert [c["path"] for c in data["configs"]] == [
+        "configs/president.json", "configs/sample.json", "configs/taki.json"
     ]
-    assert set(data["configs"][0]) == {"name", "game_name", "min_players", "max_players"}
+    for entry in data["configs"]:
+        raw = json.loads((ROOT / entry["path"]).read_text(encoding="utf-8"))
+        assert set(entry) == {
+            "path", "game_name", "min_players", "max_players",
+            "deck_size", "initial_hand_size",
+        }
+        assert entry["deck_size"] == raw["deck_size"]
+        assert entry["initial_hand_size"] == raw["initial_hand_size"]
     assert data["defaults"] == {
         "bind_host": "127.0.0.1", "bind_port": 9, "join_host": "j"
     }
@@ -168,10 +180,10 @@ def test_configs(bridge):
 
 def test_host_and_join(bridge):
     client = make(bridge)
-    body = {"config": "sample.json", "username": "a"}
-    assert client.post("/api/host", json=body, headers=AUTH).json() == {"connected": True}
+    body = {"config_path": "configs/sample.json", "username": "a"}
+    assert client.post("/api/host", json=body, headers=AUTH).json() == HOSTED
     body = {"host": "h", "port": 5, "username": "b"}
-    assert client.post("/api/join", json=body, headers=AUTH).status_code == 200
+    assert client.post("/api/join", json=body, headers=AUTH).json() == JOINED
     assert bridge.calls == [
         ("host", "sample.json", "a", {"bind_host": "127.0.0.1", "bind_port": 0}),
         ("join", "h", 5, "b"),
@@ -181,8 +193,9 @@ def test_host_and_join(bridge):
 @pytest.mark.parametrize(
     "url, content, status, code",
     [
-        ("/api/host", '{"config": "../pyproject.toml", "username": "a"}', 404, "UNKNOWN_CONFIG"),
-        ("/api/host", '{"config": 1, "username": "a"}', 400, "INVALID_REQUEST"),
+        ("/api/host", '{"config_path": "../pyproject.toml", "username": "a"}', 400, "UNKNOWN_CONFIG"),
+        ("/api/host", '{"config_path": 1, "username": "a"}', 400, "INVALID_REQUEST"),
+        ("/api/host", '{"config": "configs/sample.json", "username": "a"}', 400, "INVALID_REQUEST"),
         ("/api/host", "[]", 400, "INVALID_REQUEST"),
         ("/api/join", "nope", 400, "INVALID_REQUEST"),
         ("/api/join", '{"host": "h", "port": true, "username": "a"}', 400, "INVALID_REQUEST"),
@@ -192,17 +205,18 @@ def test_host_and_join(bridge):
 )
 def test_bad_requests(bridge, url, content, status, code):
     response = make(bridge).post(url, content=content, headers=AUTH)
-    assert (response.status_code, response.json()["error"]["code"]) == (status, code)
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert set(response.json()) == {"code", "message"}
     assert bridge.calls == []
 
 
-@pytest.mark.parametrize("code, status", [("ALREADY_CONNECTED", 409), ("LOBBY_FULL", 502)])
-def test_bridge_errors(bridge, code, status):
+@pytest.mark.parametrize("code", ["ALREADY_CONNECTED", "LOBBY_FULL"])
+def test_bridge_errors(bridge, code):
     bridge.error = BridgeError(code, "no")
     body = {"host": "h", "port": 5, "username": "b"}
     response = make(bridge).post("/api/join", json=body, headers=AUTH)
-    assert response.status_code == status
-    assert response.json() == {"error": {"code": code, "message": "no"}}
+    assert response.status_code == 400
+    assert response.json() == {"code": code, "message": "no"}
 
 
 @pytest.mark.parametrize(
@@ -272,7 +286,7 @@ def test_oversized_action_over_real_server_keeps_socket_and_game(monkeypatch):
         token = parse_qs(url.query)["token"][0]
         info = httpx.post(
             f"{origin}/api/host",
-            json={"config": "sample.json", "username": "ann"},
+            json={"config_path": "configs/sample.json", "username": "ann"},
             headers={"X-Cardy-Token": token, "Origin": origin},
         ).json()
         guest.join(info["host"], info["port"], "bob")
@@ -309,7 +323,7 @@ def test_shutdown_without_a_browser(bridge):
     with make(bridge, on_shutdown=done.set, grace_seconds=0) as client:
         response = client.post(f"/api/shutdown?token={TOKEN}", headers={"Origin": ORIGIN})
         assert response.status_code == 202
-        assert response.json() == {"ok": True, "grace_seconds": 0}
+        assert response.json() == {"scheduled": True}
         assert done.wait(5)
         assert bridge.calls == [("disconnect",)]
 

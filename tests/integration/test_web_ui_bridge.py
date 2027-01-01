@@ -38,12 +38,13 @@ CHOICE_GAME = {
     **PLAIN_GAME,
     "game_name": "bridge-choice",
     "rules": {
-        "vars": {"picked": None},
+        "initial_vars": {"picked": None},
         "actions": {
             "play": {
                 "label": "Play",
                 "min_cards": 1,
                 "max_cards": 1,
+                "past_tense": "played",
                 "effects": [
                     {"do": "move_cards"},
                     {"do": "request_choice", "choice_id": "pick"},
@@ -53,11 +54,13 @@ CHOICE_GAME = {
         "choices": {
             "pick": {
                 "prompt": "Pick one",
-                "options": [{"value": "left"}, {"value": "right"}],
-                "effects": [{"do": "set_var", "name": "picked", "value": "option"}],
+                "options": ["left", "right"],
+                "on_resolve": [{"do": "set_var", "name": "picked", "value": "choice"}],
             }
         },
-        "public_state_view": {"picked": "vars.picked"},
+        "public_state_view": [
+            {"key": "picked", "label": "Picked", "value": "vars.picked"}
+        ],
     },
 }
 
@@ -154,12 +157,12 @@ class Web:
 
     def __init__(self, config_dir, port, **app_options):
         from cardy.engine.adapter import make_engine
-        from cardy.ui.web.server import create_app
+        from cardy.ui.web.server import create_web_app
         from cardy.ui.web.session import WebSessionBridge
 
         self.port = port
         self.bridge = WebSessionBridge(engine_factory=make_engine)
-        app = create_app(
+        app = create_web_app(
             self.bridge, token=TOKEN, port=port, config_dir=config_dir, **app_options
         )
         self.calls = SocketCalls(app)
@@ -194,7 +197,8 @@ class Web:
         return self.calls.connect(self.client, url, headers)
 
     def host(self, config="plain.json", username="Ann"):
-        response = self.post("/api/host", {"config": config, "username": username})
+        body = {"config_path": f"configs/{config}", "username": username}
+        response = self.post("/api/host", body)
         assert response.status_code == 200, f"expected host 200, got {response.text}"
         return response.json()
 
@@ -319,8 +323,13 @@ class TestFullGame:
         assert_hidden(second, {unplayed: mine[unplayed]})
         first.act("play", {"card_ids": [unplayed]})
         winner = s1["you"]["player_id"]
-        assert first.until("GAME_OVER")["winner_id"] == winner
-        assert second.until("GAME_OVER")["winner_id"] == winner
+        for browser in (first, second):
+            assert browser.until("GAME_OVER")["winner_id"] == winner
+            last = browser.log[-2]
+            assert last["type"] == "STATE_UPDATE", f"expected a last state, got {last}"
+            assert last["payload"]["phase"] == "FINISHED"
+            assert last["payload"]["you"]["available_actions"] == []
+        assert hand(first.log[-2]["payload"]) == {}, "expected an empty winning hand"
 
         # The loser's last card is never played, so the winner never sees it.
         kept = list(theirs)[1]
@@ -349,8 +358,10 @@ class TestFullGame:
             message = browser.next()
             assert message["type"] == "SESSION_INFO", f"got {message}"
             assert message["payload"]["connected"] is True
-            assert message["payload"]["mode"] == "host"
+            assert message["payload"]["is_host"] is True
+            assert message["payload"]["game_name"] == "bridge-plain"
             assert message["payload"]["port"] == info["port"]
+            assert message["payload"]["join_address"] == info["join_address"]
             assert browser.next()["type"] == "LOBBY_UPDATE"
 
 
@@ -372,6 +383,7 @@ class TestAfterGameOver:
             "GAME_OVER",
             "LOCAL_DISCONNECT",
         ]
+        assert replay[2]["payload"]["phase"] == "FINISHED"
         assert replay[4]["payload"]["after_game_over"] is True
 
     def test_host_can_host_again_and_old_snapshot_is_gone(self, game):
@@ -504,7 +516,6 @@ class TestTokenAndOrigin:
     @pytest.mark.parametrize(
         "method,path",
         [
-            ("get", "/"),
             ("get", "/api/configs"),
             ("post", "/api/host"),
             ("post", "/api/join"),
@@ -515,7 +526,7 @@ class TestTokenAndOrigin:
     def test_bad_token_is_401(self, web, method, path, token):
         response = getattr(web, method)(path, token=token)
         assert response.status_code == 401, f"{method} {path} with token {token!r}"
-        assert response.json()["error"]["code"] == "UNAUTHORIZED"
+        assert response.json()["code"] == "UNAUTHORIZED"
 
     def test_token_in_query_works_and_header_wins(self, web):
         assert web.get(f"/api/configs?token={TOKEN}", token=None).status_code == 200
@@ -537,11 +548,15 @@ class TestTokenAndOrigin:
             web.get("/", origin=origin),
             web.get("/api/configs", origin=origin),
             web.get("/static/app.js", origin=origin),
-            web.post("/api/host", {"config": "plain.json", "username": "E"}, origin=origin),
+            web.post(
+                "/api/host",
+                {"config_path": "configs/plain.json", "username": "E"},
+                origin=origin,
+            ),
             web.post("/api/shutdown", origin=origin),
         ):
             assert response.status_code == 403, f"{response.url} from {origin!r}"
-            assert response.json()["error"]["code"] == "FORBIDDEN_ORIGIN"
+            assert response.json()["code"] == "FORBIDDEN_ORIGIN"
         self.assert_closed(web, 4403, origin=origin)
 
     def assert_closed(self, web, code, **options):
@@ -556,7 +571,8 @@ class TestTokenAndOrigin:
         self.assert_closed(web, 4401, token=token)
 
     def test_token_is_checked_before_origin(self, web):
-        assert web.get("/", token="wrong", origin="http://evil.example").status_code == 401
+        response = web.get("/api/configs", token="wrong", origin="http://evil.example")
+        assert response.status_code == 401
         self.assert_closed(web, 4401, token="wrong", origin="http://evil.example")
 
     def test_missing_origin_is_allowed_on_get_only(self, web):
@@ -575,6 +591,11 @@ class TestPagesAndConfigs:
     def test_index_page(self, web):
         response = web.get(f"/?token={TOKEN}", token=None)
         assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+
+    def test_index_page_needs_no_token(self, web):
+        response = web.get("/", token=None)
+        assert response.status_code == 200, response.text
         assert "text/html" in response.headers["content-type"]
 
     def test_static_file_needs_no_token(self, web):
@@ -596,7 +617,14 @@ class TestPagesAndConfigs:
     def test_configs_are_listed_sorted_without_broken_files(self, web):
         body = web.get("/api/configs").json()
         assert body["configs"] == [
-            {"name": name, "game_name": game, "min_players": 2, "max_players": 2}
+            {
+                "path": f"configs/{name}",
+                "game_name": game,
+                "min_players": 2,
+                "max_players": 2,
+                "deck_size": 4,
+                "initial_hand_size": 2,
+            }
             for name, game in (
                 ("choice.json", "bridge-choice"),
                 ("plain.json", "bridge-plain"),
@@ -604,25 +632,37 @@ class TestPagesAndConfigs:
         ]
         assert set(body["defaults"]) == {"bind_host", "bind_port", "join_host"}
 
-    @pytest.mark.parametrize("name", ["nope.json", "../configs/plain.json", "broken.json"])
-    def test_only_listed_configs_can_be_hosted(self, web, name):
-        response = web.post("/api/host", {"config": name, "username": "Ann"})
-        assert response.status_code == 404, response.text
-        assert response.json()["error"]["code"] == "UNKNOWN_CONFIG"
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "configs/nope.json",
+            "configs/broken.json",
+            "../configs/plain.json",
+            "../x.json",
+            "plain.json",
+            "{folder}/plain.json",
+        ],
+    )
+    def test_only_listed_configs_can_be_hosted(self, web, config_dir, name):
+        name = name.format(folder=config_dir.as_posix())
+        response = web.post("/api/host", {"config_path": name, "username": "Ann"})
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "UNKNOWN_CONFIG"
 
     @pytest.mark.parametrize(
-        "content", [b"{oops", b"[]", b"{}", b'{"config": 1, "username": "Ann"}']
+        "content", [b"{oops", b"[]", b"{}", b'{"config_path": 1, "username": "Ann"}']
     )
     def test_bad_request_body_is_400(self, web, content):
         response = web.post("/api/host", content=content)
         assert response.status_code == 400, response.text
-        assert response.json()["error"]["code"] == "INVALID_REQUEST"
+        assert response.json()["code"] == "INVALID_REQUEST"
 
-    def test_second_host_is_409(self, web):
+    def test_second_host_is_400(self, web):
         web.host()
-        response = web.post("/api/host", {"config": "plain.json", "username": "Ann"})
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "ALREADY_CONNECTED"
+        body = {"config_path": "configs/plain.json", "username": "Ann"}
+        response = web.post("/api/host", body)
+        assert response.status_code == 400
+        assert response.json()["code"] == "ALREADY_CONNECTED"
 
 
 class TestBrokenMessages:
@@ -699,7 +739,9 @@ class TestChoiceTurn:
         for browser in (first, second):
             state = browser.until("STATE_UPDATE")
             assert state["pending_choice"] is None
-            assert state["public_state"]["fields"]["picked"] == "left"
+            assert state["public_state"]["fields"] == [
+                {"key": "picked", "label": "Picked", "value": "left"}
+            ]
             assert state["active_player_id"] == s2["you"]["player_id"]
 
         second.act("play", {"card_ids": [next(iter(theirs))]})
@@ -711,8 +753,10 @@ class TestChoiceTurn:
 
         # The last card wins at once: no choice opens.
         first.act("play", {"card_ids": [list(mine)[1]]})
-        assert first.until("GAME_OVER")["winner_id"] == chooser_id
-        assert second.until("GAME_OVER")["winner_id"] == chooser_id
+        for browser in (first, second):
+            assert browser.until("GAME_OVER")["winner_id"] == chooser_id
+            assert browser.log[-2]["type"] == "STATE_UPDATE"
+            assert browser.log[-2]["payload"]["phase"] == "FINISHED"
         kept = list(theirs)[1]
         assert_hidden(first, {kept: theirs[kept]})
 

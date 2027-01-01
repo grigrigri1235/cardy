@@ -130,8 +130,8 @@ def joined(net):
 
 
 IDLE = {
-    "connected": False, "mode": None, "username": None,
-    "player_id": None, "host": None, "port": None,
+    "connected": False, "username": None, "player_id": None, "host": None,
+    "port": None, "join_address": None, "is_host": False, "game_name": None,
 }
 
 
@@ -153,12 +153,14 @@ def test_join_returns_info_and_sends_it_then_the_cached_snapshot(net):
     net.during = during
     info = bridge.join("h", 5, "ann")
 
-    assert info == {
-        "connected": True, "mode": "join", "username": "ann",
-        "player_id": "p1", "host": "h", "port": 5,
+    expected = {
+        "connected": True, "username": "ann", "player_id": "p1", "host": "h",
+        "port": 5, "join_address": "h:5", "is_host": False, "game_name": None,
     }
+    assert {**expected, **info} == expected
+    assert {"username", "player_id", "host", "port", "join_address", "is_host"} <= set(info)
     assert seen_during == []
-    assert browser.received() == [{"type": "SESSION_INFO", "payload": info}, LOBBY]
+    assert browser.received() == [{"type": "SESSION_INFO", "payload": expected}, LOBBY]
     assert net.clients[0].queued == []
 
 
@@ -378,18 +380,27 @@ def test_host_and_join_over_loopback():
         guest.subscribe(loop, guest_queue)
         try:
             info = host.host(ROOT / "configs" / "sample.json", "ann")
+            hosted = host.session_info()
             guest.join(info["host"], info["port"], "bob")
             lobby = await until(guest_queue, "LOBBY_UPDATE")
             json.dumps(lobby)
+            joined_as = guest.session_info()
+            assert joined_as["is_host"] is False
+            assert joined_as["game_name"] is None
+            assert joined_as["join_address"] == hosted["join_address"]
             host.disconnect()
             await until(guest_queue, "LOCAL_DISCONNECT")
         finally:
             guest.disconnect()
             host.disconnect()
-        return info
+        return info, hosted
 
-    info = asyncio.run(scenario())
-    assert (info["mode"], info["connected"]) == ("host", True)
+    info, hosted = asyncio.run(scenario())
+    assert (hosted["is_host"], hosted["connected"]) == (True, True)
+    assert hosted["game_name"] == json.loads(
+        (ROOT / "configs" / "sample.json").read_text(encoding="utf-8")
+    )["game_name"]
+    assert info["join_address"] == f"{info['host']}:{info['port']}"
 
 
 def test_session_imports_without_web_packages():

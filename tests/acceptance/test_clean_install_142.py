@@ -117,11 +117,11 @@ def move(state: dict[str, Any]) -> dict[str, Any]:
         return {"action_type": "choose", "payload": payload}
     actions = state["you"]["available_actions"]
     for action in actions:
-        if action["max_cards"] > 0 and action["playable_card_ids"]:
-            cards = action["playable_card_ids"][: max(action["min_cards"], 1)]
+        if action["kind"] == "card_selection" and action["playable_card_ids"]:
+            cards = action["playable_card_ids"][: max(action["min_cards"] or 0, 1)]
             return {"action_type": action["action_type"], "payload": {"card_ids": cards}}
     for action in actions:
-        if action["max_cards"] == 0:
+        if action["kind"] == "simple":
             return {"action_type": action["action_type"], "payload": {}}
     raise AssertionError(f"the active player is offered nothing: {actions}")
 
@@ -130,7 +130,7 @@ def play_over_web(configs: Path, config_name: str) -> dict[str, Any]:
     from starlette.testclient import TestClient
 
     from cardy.engine.adapter import make_engine
-    from cardy.ui.web.server import create_app
+    from cardy.ui.web.server import create_web_app
     from cardy.ui.web.session import WebSessionBridge
     from tests.integration.test_web_ui_bridge import SocketCalls
 
@@ -139,14 +139,16 @@ def play_over_web(configs: Path, config_name: str) -> dict[str, Any]:
     headers = {"X-Cardy-Token": token, "Origin": origin}
     bridges = [WebSessionBridge(engine_factory=make_engine), WebSessionBridge()]
     calls = [
-        SocketCalls(create_app(bridge, token=token, port=port, config_dir=configs))
+        SocketCalls(create_web_app(bridge, token=token, port=port, config_dir=configs))
         for bridge in bridges
     ]
     clients = [TestClient(app, base_url=origin) for app in calls]
     try:
         with clients[0] as host, clients[1] as guest:
             hosted = host.post(
-                "/api/host", headers=headers, json={"config": config_name, "username": "Alice"}
+                "/api/host",
+                headers=headers,
+                json={"config_path": f"{configs.name}/{config_name}", "username": "Alice"},
             )
             assert hosted.status_code == 200, hosted.text
             joined = guest.post(
@@ -164,7 +166,11 @@ def play_over_web(configs: Path, config_name: str) -> dict[str, Any]:
                     first.send_json({"type": "START_GAME", "payload": {}})
                     for _ in range(3000):
                         messages = [read_until(s, "STATE_UPDATE", "GAME_OVER") for s in sockets]
-                        if messages[0]["type"] == "GAME_OVER":
+                        if messages[0]["payload"]["phase"] == "FINISHED":
+                            # The last state comes first, then the result.
+                            if messages[0]["type"] == "STATE_UPDATE":
+                                messages = [s.receive_json() for s in sockets]
+                                assert [m["type"] for m in messages] == ["GAME_OVER"] * 2
                             assert messages[1]["payload"] == messages[0]["payload"]
                             return messages[0]["payload"]
                         states = [m["payload"] for m in messages]

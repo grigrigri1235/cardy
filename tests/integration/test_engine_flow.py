@@ -243,7 +243,12 @@ def _play_to_game_over(
         types = {msg.type for msg in replies.values()}
         assert len(types) == 1, f"Clients disagree on message type: {types}"
         if types == {MessageType.GAME_OVER}:
-            return {c: msg.payload for c, msg in replies.items()}
+            raise AssertionError("GAME_OVER came without a last STATE_UPDATE.")
+        if {msg.payload["phase"] for msg in replies.values()} == {"FINISHED"}:
+            # The last state comes first, then the result.
+            over = {c: c.receive(timeout=5.0) for c in clients}
+            assert {m.type for m in over.values()} == {MessageType.GAME_OVER}
+            return {c: msg.payload for c, msg in over.items()}
         states = {c: msg.payload for c, msg in replies.items()}
     raise AssertionError("Game did not reach GAME_OVER.")
 

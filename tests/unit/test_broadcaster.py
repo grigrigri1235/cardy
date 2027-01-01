@@ -409,8 +409,15 @@ def test_winning_move_broadcasts_game_over_to_all_joined_clients() -> None:
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
             c1.send_action("play", {"card_ids": ["last-card"]})
-            go1 = _recv_until_type(c1, MessageType.GAME_OVER).payload
-            go2 = _recv_until_type(c2, MessageType.GAME_OVER).payload
+            overs = []
+            for client in (c1, c2):
+                last = _recv_until_type(client, MessageType.STATE_UPDATE).payload
+                assert last["phase"] == "FINISHED"
+                assert last["you"]["player_id"] == client.player_id
+                after = client.receive(timeout=3.0)
+                assert after is not None and after.type is MessageType.GAME_OVER
+                overs.append(after.payload)
+            go1, go2 = overs
             expected = {
                 "phase": "FINISHED",
                 "reason": "empty_hand",
@@ -455,8 +462,11 @@ def test_broadcast_game_over_resolves_winner_username_from_lobby_fallback() -> N
                 "winner_id": "player-2",
                 "winner_username": "Bob",
             }
-            assert _recv_until_type(c1, MessageType.GAME_OVER).payload == expected
-            assert _recv_until_type(c2, MessageType.GAME_OVER).payload == expected
+            # Neither player is in the final state, so no STATE_UPDATE comes first.
+            for client in (c1, c2):
+                message = client.receive(timeout=3.0)
+                assert message is not None and message.type is MessageType.GAME_OVER
+                assert message.payload == expected
 
 
 # ---------------------------------------------------------------------------
@@ -578,8 +588,12 @@ def test_mid_broadcast_dropped_socket_does_not_crash_or_block_other_clients() ->
                     reason="empty_hand",
                 )
                 assert broadcaster.broadcast_game_over(result) == 2
-                assert _recv_until_type(c1, MessageType.GAME_OVER).payload["winner_id"] == "player-1"
-                assert _recv_until_type(c3, MessageType.GAME_OVER).payload["winner_id"] == "player-1"
+                for client in (c1, c3):
+                    last = _recv_until_type(client, MessageType.STATE_UPDATE).payload
+                    assert last["phase"] == "FINISHED"
+                    over = client.receive(timeout=3.0)
+                    assert over is not None and over.type is MessageType.GAME_OVER
+                    assert over.payload["winner_id"] == "player-1"
                 assert server.is_running is True
             finally:
                 with p2_conn._send_lock:
