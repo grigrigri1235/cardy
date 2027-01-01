@@ -23,45 +23,58 @@ from cardy.interpreter.errors import EffectError, ExpressionEvalError
 from cardy.interpreter.runtime import RuleInterpreter
 
 RULES = {
-    "vars": {"holder": None},
-    "turn": {"skip_tagged": "out"},
+    "initial_vars": {"holder": None},
+    "turn_order": {"skip_tagged": "out"},
     "actions": {
         "play": {
             "label": "Play",
             "min_cards": 1,
             "max_cards": 2,
-            "guards": [
+            "past_tense": "played",
+            "validate": [
                 {
-                    "check": "card.card_id != 'a1'",
-                    "error": "INVALID_CARD",
-                    "message": "not that one",
+                    "when": "card.card_id != 'a1'",
+                    "error_type": "invalid_card",
+                    "error_message": "not that one",
                 }
             ],
             "effects": [
                 {"do": "move_cards"},
-                {"do": "set_var", "name": "holder", "value": "player_id"},
+                {"do": "set_var", "name": "holder", "value": "player.id"},
             ],
         },
         "sit_out": {
             "label": "Sit out",
-            "effects": [{"do": "add_player_tag", "player": "player_id", "tag": "out"}],
+            "past_tense": "sat out",
+            "effects": [{"do": "add_player_tag", "player": "player.id", "tag": "out"}],
         },
-        "again": {"counts_as_turn": False, "effects": [{"do": "repeat_turn"}]},
+        "again": {
+            "past_tense": "went again",
+            "counts_as_turn": False,
+            "effects": [{"do": "repeat_turn"}],
+        },
         "give": {
             "params_schema": {"to": {"type": "string"}},
-            "guards": [{"check": "params.to != player_id", "message": "not you"}],
+            "past_tense": "gave the turn away",
+            "validate": [{"when": "params.to != player.id", "error_message": "not you"}],
             "effects": [{"do": "set_turn", "player": "params.to"}],
         },
-        "jump": {"effects": [{"do": "advance_turn", "count": 2}]},
+        "jump": {
+            "past_tense": "jumped",
+            "effects": [{"do": "advance_turn", "steps": 2}],
+        },
     },
     "choices": {
         "shade": {
             "prompt": "Pick one",
-            "options": [{"value": "red", "label": "Red"}],
-            "effects": [{"do": "set_var", "name": "holder", "value": "option"}],
+            "options": ["red"],
+            "on_resolve": [{"do": "set_var", "name": "holder", "value": "choice"}],
         }
     },
-    "public_state_view": {"holder": "vars.holder", "top": "top_card.card_id"},
+    "public_state_view": [
+        {"key": "holder", "label": "Holder", "value": "vars.holder"},
+        {"key": "top", "label": "Top card", "value": "top_card.card_id"},
+    ],
 }
 SEATS = [("p1", "A", ["a1", "a2"]), ("p2", "B", ["b1", "b2"]), ("p3", "C", ["c1"])]
 CHOICE = PendingChoice("shade", "p1", "Pick one")
@@ -84,6 +97,10 @@ def _act(
 ) -> GameState:
     who = player_id or state.active_player_id
     return rules.handle_action(state, GameAction(who, action_type, payload))
+
+
+def _fields(state: GameState) -> dict:
+    return {f["key"]: f["value"] for f in state.public_state["fields"]}
 
 
 class _AsksChoice(RuleInterpreter):
@@ -142,14 +159,15 @@ def test_a_play_runs_the_effects_and_records_the_action() -> None:
     new = _act(state, "play", card_ids=["a2"])
     assert [c.card_id for c in new.table.cards] == ["a2"]
     assert dict(new.vars) == {"holder": "p1"}
-    assert new.last_action.summary == "A: Play"
+    assert new.last_action.summary == "played"
     assert [c.card_id for c in new.last_action.cards] == ["a2"]
     assert dict(new.last_action.details) == {"card_ids": ("a2",)}
     assert state == _state()
 
 
 def test_the_rng_advances_only_when_the_action_succeeds() -> None:
-    view = {**RULES, "public_state_view": {"bad": "first(table)"}}
+    bad = {"key": "bad", "label": "Bad", "value": "first(table)"}
+    view = {**RULES, "public_state_view": [bad]}
     rng = random.Random(1)
     before = rng.getstate()
     state = _state(view)
@@ -181,7 +199,7 @@ def test_playing_the_last_card_ends_the_game() -> None:
     assert (new.winner_id, new.end_reason) == ("p3", "empty_hand")
     assert (new.active_player_id, new.pending_choice) == (None, None)
     assert new.available_actions == ()
-    assert new.public_state["fields"]["top"] == "c1"
+    assert _fields(new)["top"] == "c1"
 
 
 def test_max_turns_sees_the_action_being_counted() -> None:
@@ -256,7 +274,7 @@ def test_answering_a_choice_runs_it_and_moves_on_without_counting() -> None:
     new = _act(_state(pending_choice=CHOICE), "choose", choice_id="shade", value="red")
     assert new.pending_choice is None
     assert dict(new.vars) == {"holder": "red"}
-    assert new.last_action.summary == "A: Red"
+    assert new.last_action.summary == "chose red"
     assert (new.active_player_id, new.turn_number) == ("p2", 0)
 
 
@@ -279,13 +297,14 @@ def test_public_state_holds_only_the_computed_fields() -> None:
     new = _act(_state(deck=["d1"]), "play", card_ids=["a2"])
     assert new.public_state["draw_pile_count"] is None
     assert new.public_state["turn_direction"] == 1
-    assert dict(new.public_state["fields"]) == {"holder": "p1", "top": "a2"}
+    assert _fields(new) == {"holder": "p1", "top": "a2"}
     hidden = ("a1", "b1", "b2", "c1", "d1")
     assert not any(card_id in repr(new.public_state) for card_id in hidden)
 
 
 def test_the_view_cannot_read_a_hand() -> None:
-    view = {**RULES, "public_state_view": {"peek": "first(players).hand"}}
+    peek = {"key": "peek", "label": "Peek", "value": "first(players).hand"}
+    view = {**RULES, "public_state_view": [peek]}
     with pytest.raises(ExpressionEvalError):
         _act(_state(view), "sit_out")
 
@@ -294,10 +313,12 @@ def test_the_view_cannot_read_a_hand() -> None:
 
 SETUP_RULES = {
     **RULES,
-    "setup": [
-        {"do": "set_turn", "player": "'p2'"},
-        {"do": "set_var", "name": "holder", "value": "active_player_id"},
-    ],
+    "setup": {
+        "effects": [
+            {"do": "set_turn", "player": "'p2'"},
+            {"do": "set_var", "name": "holder", "value": "active_player_id"},
+        ]
+    },
 }
 PLAYERS = [("p1", "A"), ("p2", "B")]
 
@@ -305,13 +326,18 @@ PLAYERS = [("p1", "A"), ("p2", "B")]
 def test_setup_picks_the_first_player_and_computes_the_view() -> None:
     state = start_game(create_game(_config(SETUP_RULES)), PLAYERS, random.Random(3))
     assert state.active_player_id == "p2"
-    assert state.public_state["fields"]["holder"] == "p1"
+    assert _fields(state)["holder"] == "p1"
     assert state.available_actions[0].action_type == "play"
 
 
 def test_an_interpreter_that_is_passed_in_wins_over_the_config() -> None:
     other = RuleInterpreter(
-        _config({"vars": {"extra": 7}, "actions": {"wait": {"effects": []}}})
+        _config(
+            {
+                "initial_vars": {"extra": 7},
+                "actions": {"wait": {"effects": [], "past_tense": "waited"}},
+            }
+        )
     )
     state = start_game(create_game(_config()), PLAYERS, interpreter=other)
     assert dict(state.vars) == {"extra": 7}
@@ -319,7 +345,7 @@ def test_an_interpreter_that_is_passed_in_wins_over_the_config() -> None:
 
 
 def test_a_failing_setup_leaves_the_rng_alone() -> None:
-    broken = {**RULES, "setup": [{"do": "set_turn", "player": "'ghost'"}]}
+    broken = {**RULES, "setup": {"effects": [{"do": "set_turn", "player": "'ghost'"}]}}
     rng = random.Random(3)
     before = rng.getstate()
     with pytest.raises(EffectError):
@@ -349,7 +375,12 @@ def test_a_removal_does_not_fail_because_of_faulty_rules() -> None:
 
 
 def _playing(*effects: dict) -> dict:
-    play = {"min_cards": 0, "max_cards": 2, "effects": list(effects)}
+    play = {
+        "past_tense": "played",
+        "min_cards": 0,
+        "max_cards": 2,
+        "effects": list(effects),
+    }
     return {"actions": {"play": play}}
 
 
