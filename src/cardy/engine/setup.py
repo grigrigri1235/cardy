@@ -96,7 +96,7 @@ def start_game(
     - an empty ``table``
     - ``active_player_id`` = the first player's id
     - ``winner_id = None``, ``turn_number = 0``, ``end_reason = None``
-    - ``vars``: the start values from ``config.rules["vars"]``
+    - ``vars``: the start values from the rules of the interpreter
     - ``turn_direction = 1``, no player tags and no open choice
 
     Then the ``setup`` effects of the rules run (a ``set_turn`` there picks the
@@ -179,7 +179,6 @@ def start_game(
         winner_id=None,
         turn_number=0,
         end_reason=None,
-        vars=(state.config.rules or {}).get("vars", {}),
         turn_direction=1,
     )
     if interpreter is None and state.config.hooks:
@@ -198,6 +197,7 @@ def start_game(
 def _run_setup(
     state: GameState, interpreter: RuleInterpreter, rng: random.Random
 ) -> GameState:
+    state = replace(state, vars=interpreter.rules.get("vars", {}))
     effects = interpreter.rules.get("setup", ())
     if not effects:
         return rules.refresh_view(state, interpreter)

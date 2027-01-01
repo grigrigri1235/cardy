@@ -40,6 +40,7 @@ from cardy.contracts.engine import (
 from cardy.contracts.errors import (
     InvalidActionError,
     InvalidCardError,
+    InvalidConfigError,
     OutOfTurnError,
     PlayerNotFoundError,
 )
@@ -557,7 +558,7 @@ def remove_player(state: GameState, player_id: str) -> GameState:
     updated = check_end(updated)
     try:
         return refresh_view(updated, RuleInterpreter(state.config))
-    except InterpreterError:
+    except (InterpreterError, InvalidConfigError):
         # A removal must never fail because of rules.
         return replace(updated, available_actions=())
 
