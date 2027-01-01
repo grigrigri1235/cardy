@@ -4,7 +4,7 @@ Exercises real localhost TCP multi-client flows combining:
 - ``CardyServer`` (127.0.0.1 + ephemeral port)
 - ``CardyClient`` (concurrent connections, IP/port/username/host_token)
 - ``LobbyManager`` (player registration, connected list, host reassignment)
-- ``GameSessionRouter`` + ``FakeGameEngine`` (START_GAME & PLAY_CARD routing)
+- ``GameSessionRouter`` + ``FakeGameEngine`` (START_GAME & ACTION routing)
 """
 
 from __future__ import annotations
@@ -451,17 +451,17 @@ def test_full_game_routing_start_play_errors_and_game_over_over_tcp() -> None:
             assert disconnected_midgame == []
 
             # Out-of-turn play rejected
-            bob.send_play_card("b1")
+            bob.send_action("play", {"card_ids": ["b1"]})
             err_turn = _recv_until_type(bob, MessageType.ERROR)
             assert err_turn.payload["code"] == "OUT_OF_TURN"
 
             # Invalid card rejected for active player
-            alice.send_play_card("missing-card")
+            alice.send_action("play", {"card_ids": ["missing-card"]})
             err_card = _recv_until_type(alice, MessageType.ERROR)
             assert err_card.payload["code"] == "INVALID_CARD"
 
             # Valid plays advance turn rotation through FakeGameEngine
-            alice.send_play_card("a1")
+            alice.send_action("play", {"card_ids": ["a1"]})
             for client in (alice, bob, charlie):
                 st_msg = _recv_until_type(client, MessageType.STATE_UPDATE)
                 assert st_msg.payload == {
@@ -470,7 +470,7 @@ def test_full_game_routing_start_play_errors_and_game_over_over_tcp() -> None:
                     "top_card": "a1",
                 }
 
-            bob.send_play_card("b1")
+            bob.send_action("play", {"card_ids": ["b1"]})
             for client in (alice, bob, charlie):
                 st_msg = _recv_until_type(client, MessageType.STATE_UPDATE)
                 assert st_msg.payload == {
@@ -480,7 +480,7 @@ def test_full_game_routing_start_play_errors_and_game_over_over_tcp() -> None:
                 }
 
             # Charlie plays last card -> GAME_OVER broadcast to all clients
-            charlie.send_play_card("c1")
+            charlie.send_action("play", {"card_ids": ["c1"]})
             for client in (alice, bob, charlie):
                 go_msg = _recv_until_type(client, MessageType.GAME_OVER)
                 assert go_msg.payload == {
@@ -495,8 +495,8 @@ def test_full_game_routing_start_play_errors_and_game_over_over_tcp() -> None:
             assert len(observed_game_overs) == 1
             assert observed_game_overs[0].winner_id == "player-3"
 
-            # Further PLAY_CARD after GAME_OVER is rejected
-            alice.send_play_card("a2")
+            # Further ACTION after GAME_OVER is rejected
+            alice.send_action("play", {"card_ids": ["a2"]})
             err_post = _recv_until_type(alice, MessageType.ERROR)
             assert err_post.payload["code"] == "INVALID_ACTION"
             assert router.is_attached is True

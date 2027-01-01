@@ -28,6 +28,7 @@ from tests.doubles.fake_engine import (
     FakeHand,
     FakePlayer,
     FakeTable,
+    wire_card,
 )
 
 
@@ -219,6 +220,7 @@ def test_broadcast_lobby_pushes_only_to_joined_clients_and_updates_on_join() -> 
                     "players": [{"player_id": "player-1", "username": "Alice", "is_host": True}],
                     "min_players": 2,
                     "max_players": 4,
+                    "game_name": "broadcaster-test",
                 }
 
                 with CardyClient() as c2:
@@ -235,6 +237,7 @@ def test_broadcast_lobby_pushes_only_to_joined_clients_and_updates_on_join() -> 
                         ],
                         "min_players": 2,
                         "max_players": 4,
+                        "game_name": "broadcaster-test",
                     }
                     assert c1_lobby.payload == expected
                     assert c2_lobby.payload == expected
@@ -252,7 +255,7 @@ def test_broadcast_lobby_pushes_only_to_joined_clients_and_updates_on_join() -> 
 
 
 # ---------------------------------------------------------------------------
-# Individualized STATE_UPDATE Broadcasts on START_GAME and PLAY_CARD
+# Individualized STATE_UPDATE Broadcasts on START_GAME and ACTION
 # ---------------------------------------------------------------------------
 
 
@@ -291,26 +294,29 @@ def test_start_game_and_valid_play_card_broadcast_individualized_states() -> Non
                 "player_id": "player-1",
                 "username": "Alice",
                 "hand": [
-                    {"card_id": "alice-1"},
-                    {"card_id": "alice-2"},
-                    {"card_id": "alice-3"},
+                    wire_card("alice-1"),
+                    wire_card("alice-2"),
+                    wire_card("alice-3"),
+                ], "available_actions": [
+                    {"action_type": "play", "label": "Play", "playable_card_ids": ["alice-1", "alice-2", "alice-3"], "min_cards": 1, "max_cards": 3, "params_schema": {}},
+                    {"action_type": "pass", "label": "Pass", "playable_card_ids": [], "min_cards": 0, "max_cards": 0, "params_schema": {}},
                 ],
             }
             assert s1["players"] == [
-                {"player_id": "player-1", "username": "Alice", "card_count": 3, "is_active": True, "has_passed": False},
-                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": False, "has_passed": False},
-                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
+                {"player_id": "player-1", "username": "Alice", "card_count": 3, "is_active": True, "tags": []},
+                {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": False, "tags": []},
+                {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "tags": []},
             ]
 
             assert s2["you"] == {
                 "player_id": "player-2",
                 "username": "Bob",
-                "hand": [{"card_id": "bob-1"}, {"card_id": "bob-2"}],
+                "hand": [wire_card("bob-1"), wire_card("bob-2")], "available_actions": [],
             }
             assert s3["you"] == {
                 "player_id": "player-3",
                 "username": "Carol",
-                "hand": [{"card_id": "carol-1"}, {"card_id": "carol-2"}],
+                "hand": [wire_card("carol-1"), wire_card("carol-2")], "available_actions": [],
             }
 
             # Verify strict hand secrecy in serialized JSON
@@ -325,7 +331,7 @@ def test_start_game_and_valid_play_card_broadcast_individualized_states() -> Non
                 assert secret not in s3_json
 
             # Alice plays valid card "alice-2" -> all 3 receive updated individualized STATE_UPDATE
-            c1.send_play_card("alice-2")
+            c1.send_action("play", {"card_ids": ["alice-2"]})
             u1 = _recv_until_type(c1, MessageType.STATE_UPDATE).payload
             u2 = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             u3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
@@ -333,19 +339,19 @@ def test_start_game_and_valid_play_card_broadcast_individualized_states() -> Non
             for u in (u1, u2, u3):
                 assert u["active_player_id"] == "player-2"
                 assert u["table"] == {
-                    "cards": [{"card_id": "alice-2"}],
-                    "top_card": {"card_id": "alice-2"},
+                    "cards": [wire_card("alice-2")],
+                    "top_card": wire_card("alice-2"),
                     "count": 1,
                 }
                 assert u["players"] == [
-                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": False, "has_passed": False},
-                    {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "has_passed": False},
-                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "has_passed": False},
+                    {"player_id": "player-1", "username": "Alice", "card_count": 2, "is_active": False, "tags": []},
+                    {"player_id": "player-2", "username": "Bob", "card_count": 2, "is_active": True, "tags": []},
+                    {"player_id": "player-3", "username": "Carol", "card_count": 2, "is_active": False, "tags": []},
                 ]
 
-            assert u1["you"]["hand"] == [{"card_id": "alice-1"}, {"card_id": "alice-3"}]
-            assert u2["you"]["hand"] == [{"card_id": "bob-1"}, {"card_id": "bob-2"}]
-            assert u3["you"]["hand"] == [{"card_id": "carol-1"}, {"card_id": "carol-2"}]
+            assert u1["you"]["hand"] == [wire_card("alice-1"), wire_card("alice-3")]
+            assert u2["you"]["hand"] == [wire_card("bob-1"), wire_card("bob-2")]
+            assert u3["you"]["hand"] == [wire_card("carol-1"), wire_card("carol-2")]
 
 
 def test_rejected_moves_do_not_trigger_state_broadcast() -> None:
@@ -366,14 +372,14 @@ def test_rejected_moves_do_not_trigger_state_broadcast() -> None:
             c2.poll_messages()
 
             # Bob plays out of turn -> ERROR only to Bob, NO STATE_UPDATE anywhere
-            c2.send_play_card("b1")
+            c2.send_action("play", {"card_ids": ["b1"]})
             err_turn = _recv_until_type(c2, MessageType.ERROR)
             assert err_turn.payload["code"] == "OUT_OF_TURN"
             _assert_no_message_of_type(c1, MessageType.STATE_UPDATE)
             _assert_no_message_of_type(c2, MessageType.STATE_UPDATE)
 
             # Alice plays unknown card -> ERROR only to Alice, NO STATE_UPDATE anywhere
-            c1.send_play_card("missing-card")
+            c1.send_action("play", {"card_ids": ["missing-card"]})
             err_card = _recv_until_type(c1, MessageType.ERROR)
             assert err_card.payload["code"] == "INVALID_CARD"
             _assert_no_message_of_type(c1, MessageType.STATE_UPDATE)
@@ -400,7 +406,7 @@ def test_winning_move_broadcasts_game_over_to_all_joined_clients() -> None:
             _recv_until_type(c1, MessageType.STATE_UPDATE)
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
-            c1.send_play_card("last-card")
+            c1.send_action("play", {"card_ids": ["last-card"]})
             go1 = _recv_until_type(c1, MessageType.GAME_OVER).payload
             go2 = _recv_until_type(c2, MessageType.GAME_OVER).payload
             expected = {
@@ -495,8 +501,8 @@ def test_broadcast_state_skips_unjoined_unknown_and_already_disconnected_players
 
                 s1 = _recv_until_type(c1, MessageType.STATE_UPDATE).payload
                 s2 = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
-                assert s1["you"]["hand"] == [{"card_id": "a1"}, {"card_id": "a2"}]
-                assert s2["you"]["hand"] == [{"card_id": "b1"}, {"card_id": "b2"}]
+                assert s1["you"]["hand"] == [wire_card("a1"), wire_card("a2")]
+                assert s2["you"]["hand"] == [wire_card("b1"), wire_card("b2")]
 
                 # Unjoined connection received nothing
                 unjoined_sock.settimeout(0.1)
@@ -550,8 +556,8 @@ def test_mid_broadcast_dropped_socket_does_not_crash_or_block_other_clients() ->
 
                 s1 = _recv_until_type(c1, MessageType.STATE_UPDATE).payload
                 s3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
-                assert s1["you"]["hand"] == [{"card_id": "a1"}, {"card_id": "a2"}]
-                assert s3["you"]["hand"] == [{"card_id": "c1"}, {"card_id": "c2"}]
+                assert s1["you"]["hand"] == [wire_card("a1"), wire_card("a2")]
+                assert s3["you"]["hand"] == [wire_card("c1"), wire_card("c2")]
 
                 # 3. broadcast_game_over survives broken player-2 socket and delivers to Alice & Carol
                 result = EngineResult(

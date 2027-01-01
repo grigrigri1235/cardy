@@ -1,12 +1,11 @@
-"""configs/president.json: standard 52-card deck and President hooks (#76)."""
+"""configs/president.json: standard 52-card deck and President rules (#76, #135)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from cardy.contracts.config import GameConfig
-from cardy.engine.hooks import load_hooks
-from cardy.games import president
+from cardy.interpreter.runtime import RuleInterpreter
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "president.json"
 RANKS = {"2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"}
@@ -48,13 +47,41 @@ def test_suit_first_letters_are_distinct() -> None:
     assert len({s[0].upper() for s in SUITS}) == 4
 
 
-def test_hooks_load_via_load_hooks() -> None:
-    hooks = load_hooks(load())
-    assert hooks.validate_action is president.validate_action
-    assert hooks.apply_action is president.apply_action
-    assert hooks.next_turn is president.next_turn
-    assert hooks.on_player_removed is president.on_player_removed
-    assert load().hooks is not None and "check_end" not in load().hooks
+def test_card_display_has_the_slots_badge_and_colors() -> None:
+    display = load().to_dict()["card_display"]
+    assert display["corner_template"] == "{rank}"
+    assert display["center_template"] == "{suit}"
+    assert display["short_template"] == "{rank}{suit}"
+    assert display["label_template"] == "{rank} of {suit}"
+    assert display["symbol_maps"] == {
+        "suit": {"clubs": "♣", "diamonds": "♦", "hearts": "♥", "spades": "♠"}
+    }
+    assert display["accent_attr"] == "suit"
+    assert display["accent_colors"] == {
+        "hearts": "#99221e",
+        "diamonds": "#99221e",
+        "clubs": "#1e1915",
+        "spades": "#1e1915",
+    }
+    assert display["badge_map"] == {"rank": {"2": "CLEAR"}}
+
+
+def test_rules_load_with_ranks_actions_and_trigger() -> None:
+    rules = RuleInterpreter(load()).rules
+    assert list(rules["orderings"]["ranks"]) == [
+        "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A",
+    ]
+    assert dict(rules["vars"]) == {"round_holder": None}
+    assert rules["turn"]["skip_tagged"] == "passed"
+    assert set(rules["actions"]) == {"play", "pass"}
+    play, pass_ = rules["actions"]["play"], rules["actions"]["pass"]
+    assert (play["label"], play["min_cards"], play["max_cards"]) == ("Play", 1, 1)
+    assert pass_["label"] == "Pass"
+    assert pass_["counts_as_turn"] is False
+    assert rules["triggers"]["on_player_removed"]
+    assert dict(rules["public_state_view"]) == {
+        "round_holder": "player_name(vars.round_holder)"
+    }
 
 
 def test_config_round_trips() -> None:
