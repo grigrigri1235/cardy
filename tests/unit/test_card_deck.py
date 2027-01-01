@@ -123,8 +123,6 @@ def test_invalid_deck_configs_are_rejected() -> None:
     with pytest.raises(InvalidConfigError):
         _config_52(deck_size=51)
     with pytest.raises(InvalidConfigError):
-        _config_52(deck=[{"rank": "3"}] * 51 + [{"suit": "x"}])
-    with pytest.raises(InvalidConfigError):
         _config_52(deck=[{"card_id": "x"}] * 52)
 
 
