@@ -29,15 +29,12 @@ from collections.abc import Sequence
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
-    ACTION_PLAY,
     EngineResult,
     GameAction,
     GamePhase,
-    PlayCardAction,
 )
 from cardy.contracts.errors import (
     InvalidActionError,
-    InvalidConfigError,
     PlayerNotFoundError,
 )
 
@@ -66,11 +63,6 @@ class EngineAdapter:
                 f"config must be a GameConfig, got {type(config).__name__}."
             )
         self._config = config
-        if config.hooks:
-            names = ", ".join(sorted(config.hooks))
-            raise InvalidConfigError(
-                f"'hooks' is no longer supported (found: {names}). Use 'rules'."
-            )
         self._interpreter = RuleInterpreter(config)
         self._rng = random.Random(config.shuffle_seed)
         self._started = False
@@ -94,21 +86,18 @@ class EngineAdapter:
         self._started = True
         return new_state
 
-    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
+    def handle_action(self, action: GameAction) -> EngineResult:
         """Run *action* for ``action.player_id`` and report the outcome.
 
-        Accepts a ``PlayCardAction`` or a ``GameAction``. A ``PlayCardAction``
-        counts as a play of one card. Everything goes to
-        ``rules.handle_action``, with the interpreter of this game.
+        Everything goes to ``rules.handle_action``, with the interpreter of this game.
         """
         if not self._started:
             raise InvalidActionError(
                 f"Cannot play card while game is in phase {self._state.phase.value}."
             )
-        game_action = _as_game_action(action)
         previous = self._state
         new_state = rules.handle_action(
-            previous, game_action, self._interpreter, self._rng
+            previous, action, self._interpreter, self._rng
         )
         self._state = new_state
         return _to_result(previous, new_state, reason_if_not_ended=None)
@@ -129,13 +118,6 @@ class EngineAdapter:
     def get_state(self) -> GameState:
         """Return the current state (an empty ``LOBBY`` state before the first start)."""
         return self._state
-
-
-def _as_game_action(action: PlayCardAction | GameAction) -> GameAction:
-    """Convert a ``PlayCardAction`` to the equivalent one-card ``GameAction``."""
-    if isinstance(action, GameAction):
-        return action
-    return GameAction(action.player_id, ACTION_PLAY, {"card_ids": [action.card_id]})
 
 
 def _to_result(

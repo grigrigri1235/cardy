@@ -56,7 +56,7 @@ function fromOldState(raw) {
   return {
     ...raw,
     you: { ...raw.you, hand, available_actions: actions },
-    players: (raw.players ?? []).map((p) => ({ ...p, tags: p.has_passed ? ["passed"] : [] })),
+    players: (raw.players ?? []).map((p) => ({ ...p, tags: p.tags ?? [] })),
     table: { cards: pile, top_card: top, count: pile.length },
     zones: { table_pile: { layout: "stack", count: pile.length, cards: pile, top_card: top } },
     public_state: { draw_pile_count: null, turn_direction: 1, fields: {} },

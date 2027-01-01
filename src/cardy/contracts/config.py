@@ -24,20 +24,6 @@ _REQUIRED_INT_FIELDS = (
 
 _END_CONDITIONS = ("empty_hand",)
 
-# DEPRECATED — remove in S3-G1
-HOOK_NAMES = (
-    "validate_action",
-    "apply_action",
-    "next_turn",
-    "check_end",
-    "on_player_removed",
-)
-
-_HOOK_PATH_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
-    r":[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$"
-)
-
 _KNOWN_FIELDS = frozenset(
     (
         *_REQUIRED_INT_FIELDS,
@@ -46,7 +32,6 @@ _KNOWN_FIELDS = frozenset(
         "max_turns",
         "shuffle_seed",
         "deck",
-        "hooks",
         "rules",
         "card_display",
     )
@@ -74,28 +59,6 @@ def _validate_positive_int(value: Any, field_name: str) -> int:
             f"Config field '{field_name}' must be a positive integer, got {value}."
         )
     return value
-
-
-def _normalize_hooks(value: Any) -> Mapping[str, str] | None:
-    if value is None:
-        return None
-    if not isinstance(value, Mapping):
-        raise InvalidConfigError(
-            f"Config field 'hooks' must be an object or null, got {type(value).__name__}."
-        )
-    hooks: dict[str, str] = {}
-    for name, path in value.items():
-        if not isinstance(name, str) or name not in HOOK_NAMES:
-            raise InvalidConfigError(
-                f"Unknown hook name {name!r} in 'hooks'; expected one of "
-                f"{', '.join(HOOK_NAMES)}."
-            )
-        if not isinstance(path, str) or not _HOOK_PATH_RE.match(path):
-            raise InvalidConfigError(
-                f"Hook '{name}' must be a 'module.path:callable' string, got {path!r}."
-            )
-        hooks[name] = path
-    return MappingProxyType(hooks)
 
 
 def _check_card_attribute(where: str, name: Any, attr: Any) -> None:
@@ -340,9 +303,7 @@ class GameConfig:
     ``[{"shape": "circle", "size": "2"}, ...]``. Each entry is a non-empty
     object of non-empty string attributes (no ``card_id``). A JSON file may
     give ``{"groups": [...]}`` instead, which is expanded to that list here.
-    ``None`` means blank cards. ``hooks`` optionally maps a hook name from
-    ``HOOK_NAMES`` to a ``"module.path:callable"`` string.
-    Only the string syntax is checked here. ``rules`` is an optional object
+    ``None`` means blank cards. ``rules`` is an optional object
     that is only frozen here; the rule interpreter validates its content.
     ``card_display`` optionally says how cards look; it is checked here.
     """
@@ -356,7 +317,6 @@ class GameConfig:
     max_turns: int | None = None
     shuffle_seed: int | None = None
     deck: tuple[Mapping[str, str], ...] | None = field(default=None, hash=False)
-    hooks: Mapping[str, str] | None = field(default=None, hash=False)
     rules: Mapping[str, Any] | None = field(default=None, hash=False)
     card_display: Mapping[str, Any] | None = field(default=None, hash=False)
 
@@ -365,8 +325,6 @@ class GameConfig:
         values = {f.name: getattr(self, f.name) for f in fields(self)}
         if self.deck is not None:
             values["deck"] = [dict(card) for card in self.deck]
-        if self.hooks is not None:
-            values["hooks"] = dict(self.hooks)
         values["rules"] = _thaw(self.rules)
         values["card_display"] = _thaw(self.card_display)
         return (_rebuild_config, (values,))
@@ -422,7 +380,6 @@ class GameConfig:
         _validate_optional_int(self.shuffle_seed, "shuffle_seed")
 
         object.__setattr__(self, "deck", _normalize_deck(self.deck, self.deck_size))
-        object.__setattr__(self, "hooks", _normalize_hooks(self.hooks))
         object.__setattr__(self, "rules", _normalize_object(self.rules, "rules"))
         object.__setattr__(
             self, "card_display", _normalize_object(self.card_display, "card_display")
@@ -461,7 +418,6 @@ class GameConfig:
             max_turns=data.get("max_turns"),
             shuffle_seed=data.get("shuffle_seed"),
             deck=data.get("deck"),
-            hooks=data.get("hooks"),
             rules=data.get("rules"),
             card_display=data.get("card_display"),
         )
@@ -504,8 +460,6 @@ class GameConfig:
         }
         if self.deck is not None:
             data["deck"] = [dict(card) for card in self.deck]
-        if self.hooks is not None:
-            data["hooks"] = dict(self.hooks)
         if self.rules is not None:
             data["rules"] = _thaw(self.rules)
         if self.card_display is not None:
@@ -513,4 +467,4 @@ class GameConfig:
         return data
 
 
-__all__ = ["HOOK_NAMES", "GameConfig"]
+__all__ = ["GameConfig"]

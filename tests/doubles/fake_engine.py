@@ -8,16 +8,12 @@ from typing import Any
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
-    ACTION_PASS,
-    ACTION_PLAY,
-    CUSTOM_STATE_PASSED_PLAYERS,
     AvailableAction,
     EngineResult,
     GameAction,
     GamePhase,
     LastAction,
     PendingChoice,
-    PlayCardAction,
     freeze_custom_state,
 )
 from cardy.contracts.errors import (
@@ -114,9 +110,6 @@ class FakeGameState:
     active_player_id: str | None
     winner_id: str | None
     last_action: LastAction | None = None
-    custom_state: Mapping[str, Any] = field(
-        default_factory=lambda: freeze_custom_state({CUSTOM_STATE_PASSED_PLAYERS: ()})
-    )
     public_state: Mapping[str, Any] = field(
         default_factory=lambda: freeze_custom_state(
             {"draw_pile_count": None, "turn_direction": 1, "fields": {}}
@@ -186,13 +179,6 @@ class FakeGameEngine:
             last_action=self._last_action,
             available_actions=self._available_actions(),
             card_display=self._card_display,
-            custom_state=freeze_custom_state(
-                {
-                    CUSTOM_STATE_PASSED_PLAYERS: tuple(
-                        p.player_id for p in self._players if p.player_id in self._passed
-                    )
-                }
-            ),
         )
 
     def _available_actions(self) -> tuple[AvailableAction, ...]:
@@ -200,11 +186,11 @@ class FakeGameEngine:
             if player.player_id == self._active_player_id:
                 ids = tuple(card.card_id for card in player.hand.cards)
                 play = (
-                    (AvailableAction(ACTION_PLAY, "Play", ids, 1, len(ids)),)
+                    (AvailableAction("play", "Play", ids, 1, len(ids)),)
                     if ids
                     else ()
                 )
-                return (*play, AvailableAction(ACTION_PASS, "Pass"))
+                return (*play, AvailableAction("pass", "Pass"))
         return ()
 
     def start_game(self, players: Sequence[tuple[str, str]]) -> FakeGameState:
@@ -251,7 +237,7 @@ class FakeGameEngine:
         self._last_action = None
         return self._snapshot()
 
-    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
+    def handle_action(self, action: GameAction) -> EngineResult:
         if self._phase != GamePhase.PLAYING:
             raise InvalidActionError(
                 f"Cannot act while game is in phase {self._phase.value}."
@@ -271,15 +257,12 @@ class FakeGameEngine:
                 f"It is '{self._active_player_id}'s turn, not '{action.player_id}'s."
             )
 
-        if isinstance(action, PlayCardAction):
-            return self._play(player_idx, [action.card_id])
-
-        if action.action_type == ACTION_PLAY:
+        if action.action_type == "play":
             card_ids = list(action.payload.get("card_ids", ()))
             if not card_ids:
                 raise InvalidActionError("Play requires at least one card id.")
             return self._play(player_idx, card_ids)
-        if action.action_type == ACTION_PASS:
+        if action.action_type == "pass":
             return self._pass(player_idx)
         raise InvalidActionError(f"Unknown action type '{action.action_type}'.")
 
@@ -295,7 +278,7 @@ class FakeGameEngine:
         self._last_action = LastAction(
             player_id=player.player_id,
             username=player.username,
-            action_type=ACTION_PLAY,
+            action_type="play",
             cards=played,
         )
 
@@ -326,7 +309,7 @@ class FakeGameEngine:
         self._last_action = LastAction(
             player_id=passer.player_id,
             username=passer.username,
-            action_type=ACTION_PASS,
+            action_type="pass",
         )
 
         remaining = [p for p in self._players if p.player_id not in self._passed]

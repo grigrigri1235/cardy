@@ -20,25 +20,6 @@ class GamePhase(str, Enum):
     FINISHED = "FINISHED"
 
 
-# DEPRECATED — remove in S3-G1
-@dataclass(frozen=True, slots=True)
-class PlayCardAction:
-    """Action issued by a player to play a card from their hand."""
-
-    player_id: str
-    card_id: str
-
-
-# DEPRECATED — remove in S3-G1
-ACTION_PLAY = "play"
-# DEPRECATED — remove in S3-G1
-ACTION_PASS = "pass"
-
-# Proposal: key of ``custom_state`` holding a sequence of passed player ids.
-# This is the public sub-round state contract; to be agreed with other teams.
-# DEPRECATED — remove in S3-G1
-CUSTOM_STATE_PASSED_PLAYERS = "passed_player_ids"
-
 # Answers a ``PendingChoice``; the payload is ``{"choice_id": ..., "value": ...}``.
 ACTION_CHOOSE = "choose"
 
@@ -67,7 +48,7 @@ def freeze_custom_state(mapping: Mapping[str, Any]) -> Mapping[str, Any]:
 
     Mappings become ``MappingProxyType`` over a copy, lists and tuples become
     tuples, sets become frozensets, recursively. Other unhashable values
-    (e.g. ``bytearray``) raise ``TypeError``. States expose ``custom_state`` as such a mapping.
+    (e.g. ``bytearray``) raise ``TypeError``. States expose their mappings this way.
     """
     return _deep_freeze(mapping)
 
@@ -162,10 +143,9 @@ class GameAction:
     """Unified action issued by a player.
 
     ``action_type`` is the ``action_type`` of an ``AvailableAction``, or
-    ``ACTION_CHOOSE``. ``ACTION_PLAY`` and ``ACTION_PASS`` are the
-    deprecated built-in types. For play, ``payload``
+    ``ACTION_CHOOSE``. For a play of cards, ``payload``
     is ``{"card_ids": [str, ...]}`` (not empty, unique, non-empty strings).
-    For pass, ``payload`` is ``{}``. The payload is deep-frozen on construction:
+    For an action without cards, ``payload`` is ``{}``. The payload is deep-frozen on construction:
     mappings become read-only proxies over a copy, lists become tuples, sets become frozensets.
     """
 
@@ -238,11 +218,6 @@ class GameStateProtocol(Protocol):
     ``active_player_id``. ``available_actions`` are the holder's only.
     ``public_state`` holds ``draw_pile_count`` (``None`` when the rules have no
     draw pile), ``turn_direction`` (``1`` or ``-1``) and ``fields``.
-
-    A state may also provide ``custom_state``, read with ``getattr`` and not
-    part of this protocol: a read-only mapping with public sub-round data.
-    Producers must not expose a mutable mapping; ``freeze_custom_state`` builds
-    one. ``CUSTOM_STATE_PASSED_PLAYERS`` names the key of passed player ids.
     """
 
     @property
@@ -328,7 +303,7 @@ class GameEngineProtocol(Protocol):
 
     def start_game(self, players: Sequence[tuple[str, str]]) -> GameStateProtocol: ...
 
-    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult: ...
+    def handle_action(self, action: GameAction) -> EngineResult: ...
 
     def remove_player(self, player_id: str) -> EngineResult: ...
 
@@ -337,9 +312,6 @@ class GameEngineProtocol(Protocol):
 
 __all__ = [
     "ACTION_CHOOSE",
-    "ACTION_PASS",
-    "ACTION_PLAY",
-    "CUSTOM_STATE_PASSED_PLAYERS",
     "AvailableAction",
     "CardProtocol",
     "ChoiceOption",
@@ -351,7 +323,6 @@ __all__ = [
     "HandProtocol",
     "LastAction",
     "PendingChoice",
-    "PlayCardAction",
     "PlayerProtocol",
     "TableProtocol",
 ]

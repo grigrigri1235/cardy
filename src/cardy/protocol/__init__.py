@@ -11,7 +11,6 @@ from cardy.protocol.framing import (
     send_message,
 )
 from cardy.protocol.messages import (
-    PLAYER_FIELD_HAS_PASSED,
     PLAYER_FIELD_TAGS,
     STATE_FIELD_LAST_ACTION,
     STATE_FIELD_PENDING_CHOICE,
@@ -26,7 +25,6 @@ from cardy.protocol.messages import (
 )
 
 __all__ = [
-    "PLAYER_FIELD_HAS_PASSED",
     "PLAYER_FIELD_TAGS",
     "STATE_FIELD_LAST_ACTION",
     "STATE_FIELD_PENDING_CHOICE",

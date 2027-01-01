@@ -185,9 +185,6 @@ class GameState:
     - ``turn_number``: how many cards have been played so far (0 at the start).
     - ``end_reason``: why the game finished (``"empty_hand"``,
       ``"insufficient_players"`` or ``"max_turns"``); ``None`` until ``FINISHED``.
-    - ``custom_state``: read-only mapping of public sub-round data (for example
-      the passed player ids). It is deep-frozen on construction and excluded
-      from the hash. Change it with ``with_custom_state``.
     - ``last_action``: the most recent accepted action as a ``LastAction``, or
       ``None`` before the first one.
     - ``vars``: read-only mapping of the rule variables. It may hold secrets,
@@ -209,9 +206,6 @@ class GameState:
     winner_id: str | None = None
     turn_number: int = 0
     end_reason: str | None = None
-    custom_state: Mapping[str, Any] = field(
-        default_factory=lambda: freeze_custom_state({}), hash=False
-    )
     last_action: LastAction | None = None
     public_state: Mapping[str, Any] = field(
         default_factory=_default_public_state, hash=False
@@ -235,7 +229,6 @@ class GameState:
         # mappingproxy cannot be pickled or deep-copied; rebuild the mappings
         # from plain containers (the constructor freezes them again).
         values = {f.name: getattr(self, f.name) for f in fields(self)}
-        values["custom_state"] = thaw(self.custom_state)
         values["public_state"] = thaw(self.public_state)
         values["vars"] = thaw(self.vars)
         return (_rebuild_game_state, (values,))
@@ -243,18 +236,8 @@ class GameState:
     def __post_init__(self) -> None:
         _coerce_to_tuple(self, "players")
         _coerce_to_tuple(self, "available_actions")
-        object.__setattr__(self, "custom_state", freeze_custom_state(self.custom_state))
         object.__setattr__(self, "public_state", freeze_custom_state(self.public_state))
         object.__setattr__(self, "vars", freeze_custom_state(self.vars))
-
-
-def with_custom_state(state: GameState, updates: Mapping[str, Any]) -> GameState:
-    """Return a copy of *state* with *updates* merged into ``custom_state``.
-
-    Existing keys not in *updates* are kept. The result is frozen again, so it
-    is read-only. *state* is not changed.
-    """
-    return replace(state, custom_state={**state.custom_state, **updates})
 
 
 def clear_table(state: GameState) -> GameState:
@@ -351,7 +334,6 @@ def make_state(
     winner_id: str | None = None,
     turn_number: int = 0,
     end_reason: str | None = None,
-    custom_state: Mapping[str, Any] | None = None,
     last_action: LastAction | None = None,
     vars: Mapping[str, Any] | None = None,
     turn_direction: int = 1,
@@ -378,8 +360,7 @@ def make_state(
       objects or card-id strings.
     - ``active_player_id``: if omitted, the first player's id when ``PLAYING``
       and ``None`` otherwise. Pass ``None`` explicitly to force ``None``.
-    - ``custom_state`` / ``last_action``: passed to the state as given
-      (``custom_state`` defaults to an empty read-only mapping).
+    - ``last_action``: passed to the state as given.
     - ``vars``, ``turn_direction``, ``pending_choice``, ``available_actions``
       and ``public_state``: passed as given, with the ``GameState`` defaults.
       Nothing is computed from the other arguments.
@@ -421,7 +402,6 @@ def make_state(
         winner_id=winner_id,
         turn_number=turn_number,
         end_reason=end_reason,
-        custom_state={} if custom_state is None else custom_state,
         last_action=last_action,
         vars={} if vars is None else vars,
         turn_direction=turn_direction,
@@ -440,6 +420,5 @@ __all__ = [
     "Table",
     "clear_table",
     "make_state",
-    "with_custom_state",
     "with_hand",
 ]

@@ -13,7 +13,6 @@ from cardy.contracts.engine import (
     GameEngineProtocol,
     GamePhase,
     GameStateProtocol,
-    PlayCardAction,
 )
 from cardy.contracts.errors import EngineError, InvalidActionError
 from cardy.networking.broadcaster import StateBroadcaster
@@ -212,7 +211,6 @@ class GameSessionRouter:
         with self._lock:
             self._server.register_handler(MessageType.JOIN, self._handle_join)
             self._server.register_handler(MessageType.START_GAME, self._handle_start_game)
-            self._server.register_handler(MessageType.PLAY_CARD, self._handle_play_card)
             self._server.register_handler(MessageType.ACTION, self._handle_action)
             self._server.register_handler(MessageType.LEAVE, self._handle_leave)
             self._server.set_on_disconnect(self.handle_disconnect)
@@ -223,7 +221,6 @@ class GameSessionRouter:
         with self._lock:
             self._server.unregister_handler(MessageType.JOIN)
             self._server.unregister_handler(MessageType.START_GAME)
-            self._server.unregister_handler(MessageType.PLAY_CARD)
             self._server.unregister_handler(MessageType.ACTION)
             self._server.unregister_handler(MessageType.LEAVE)
             self._server.set_on_disconnect(None)
@@ -281,28 +278,6 @@ class GameSessionRouter:
         except EngineError as exc:
             self._notify_error(conn, exc.code, str(exc))
 
-    def _handle_play_card(self, conn: ClientConnection, wire_msg: WireMessage) -> None:
-        if not conn.joined or conn.player_id is None:
-            self._notify_error(
-                conn,
-                "HANDSHAKE_REQUIRED",
-                "First message must be JOIN before playing a card.",
-            )
-            return
-
-        raw_card_id = wire_msg.payload.get("card_id")
-        if not isinstance(raw_card_id, str) or not raw_card_id.strip():
-            self._notify_error(
-                conn,
-                "INVALID_ACTION",
-                "PLAY_CARD payload field 'card_id' must be a non-empty string.",
-            )
-            return
-
-        # Never trust any client-supplied player_id; bind to authenticated connection identity.
-        action = PlayCardAction(player_id=conn.player_id, card_id=raw_card_id)
-        self._dispatch_action(conn, action, "play card")
-
     def _handle_action(self, conn: ClientConnection, wire_msg: WireMessage) -> None:
         if not conn.joined or conn.player_id is None:
             self._notify_error(
@@ -341,10 +316,10 @@ class GameSessionRouter:
         except RecursionError:
             self._notify_error(conn, "INVALID_ACTION", "ACTION payload is nested too deeply.")
             return
-        self._dispatch_action(conn, action, "act")
+        self._dispatch_action(conn, action)
 
     def _dispatch_action(
-        self, conn: ClientConnection, action: PlayCardAction | GameAction, verb: str
+        self, conn: ClientConnection, action: GameAction
     ) -> None:
         """Check the phase, run *action* on the engine and fan out state or game over."""
         game_over_result: EngineResult | None = None
@@ -352,15 +327,13 @@ class GameSessionRouter:
             with self._lock:
                 if self._lobby.phase != GamePhase.PLAYING:
                     raise InvalidActionError(
-                        f"Cannot {verb} while game is in phase {self._lobby.phase.value}."
+                        f"Cannot act while game is in phase {self._lobby.phase.value}."
                     )
 
                 try:
                     result = self._engine.handle_action(action)
                 except (TypeError, ValueError, KeyError, RecursionError) as exc:
                     # The payload is forwarded unchecked, so an engine may choke on it.
-                    if not isinstance(action, GameAction):
-                        raise
                     logger.warning("Engine failed on a client action.", exc_info=True)
                     raise InvalidActionError("The action could not be processed.") from exc
                 if result.game_over or result.state.phase == GamePhase.FINISHED:

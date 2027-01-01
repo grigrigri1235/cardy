@@ -28,8 +28,6 @@ from types import MappingProxyType
 
 from cardy.contracts.engine import (
     ACTION_CHOOSE,
-    ACTION_PLAY,
-    CUSTOM_STATE_PASSED_PLAYERS,
     AvailableAction,
     GameAction,
     GamePhase,
@@ -109,7 +107,7 @@ def play_card(state: GameState, player_id: str, card_id: str) -> GameState:
     table, ``turn_number`` grows by 1, ``check_end`` runs and the turn passes
     to the next seat.
     """
-    action = GameAction(player_id, ACTION_PLAY, {"card_ids": [card_id]})
+    action = GameAction(player_id, "play", {"card_ids": [card_id]})
     return handle_action(state, action)
 
 
@@ -340,13 +338,8 @@ def refresh_view(
     With ``strict=False`` a ``public_state_view`` field that fails is ``None``
     instead of raising.
     """
-    custom_state = state.custom_state
-    if _mentions(interpreter.rules, ("tag", "skip_tagged"), ("passed",)):
-        passed = tuple(p.player_id for p in state.players if "passed" in p.tags)
-        custom_state = {**custom_state, CUSTOM_STATE_PASSED_PLAYERS: passed}
     return replace(
         state,
-        custom_state=custom_state,
         public_state=_public_state(state, interpreter, strict),
         available_actions=_available_actions(state, interpreter),
     )

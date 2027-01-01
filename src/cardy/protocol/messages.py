@@ -19,15 +19,12 @@ class MessageType(str, Enum):
 
     A client-sent ``player_id`` is ignored. ``STATE_UPDATE`` carries
     ``"last_action"`` (``null`` or ``{"player_id", "username", "action_type",
-    "cards": [card dicts]}``) and per-player ``"has_passed"`` (bool).
-
-    ``PLAY_CARD`` is deprecated in favour of ``ACTION`` but still accepted.
+    "cards": [card dicts]}``) and per-player ``"tags"`` (list of str).
     """
 
     # Client -> Server
     JOIN = "JOIN"
     START_GAME = "START_GAME"
-    PLAY_CARD = "PLAY_CARD"  # DEPRECATED — remove in S3-G1 (use ACTION)
     ACTION = "ACTION"
     LEAVE = "LEAVE"
 
@@ -45,8 +42,6 @@ STATE_FIELD_PENDING_CHOICE = "pending_choice"
 STATE_FIELD_ZONES = "zones"
 PLAYER_FIELD_TAGS = "tags"
 YOU_FIELD_AVAILABLE_ACTIONS = "available_actions"
-# DEPRECATED — remove in S3-G1
-PLAYER_FIELD_HAS_PASSED = "has_passed"
 
 
 class ProtocolMessageError(ValueError):
@@ -123,7 +118,6 @@ def parse_message(data: Any) -> WireMessage:
 
 
 __all__ = [
-    "PLAYER_FIELD_HAS_PASSED",
     "PLAYER_FIELD_TAGS",
     "STATE_FIELD_LAST_ACTION",
     "STATE_FIELD_PENDING_CHOICE",
