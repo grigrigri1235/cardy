@@ -47,10 +47,27 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m cardy",
         description=(
-            "Launch the Cardy Windows console client/host UI. "
+            "Launch the Cardy client/host UI, in the console or in a browser. "
             "Core Engine implementations are decoupled behind GameEngineProtocol "
             "and can be injected via --engine-factory or CARDY_ENGINE_FACTORY."
         ),
+    )
+    parser.add_argument(
+        "--ui",
+        default="console",
+        choices=["console", "web"],
+        help="User interface to start (default: console).",
+    )
+    parser.add_argument(
+        "--web-port",
+        type=int,
+        default=0,
+        help="Local port of the web UI; 0 for any free port (default: 0).",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Do not open a browser for the web UI.",
     )
     parser.add_argument(
         "--engine-factory",
@@ -117,7 +134,7 @@ def main(
     output_fn: OutputFn = print,
     engine_factory: EngineFactory | None = None,
 ) -> int:
-    """Parse CLI options, resolve optional engine factory, and run the console app."""
+    """Parse CLI options, resolve optional engine factory, and run the chosen UI."""
     if not callable(input_fn):
         raise TypeError("input_fn must be callable.")
     if not callable(output_fn):
@@ -141,6 +158,32 @@ def main(
     elif resolved_factory is not None and not callable(resolved_factory):
         output_fn("Error: Provided engine_factory is not callable.")
         return 2
+
+    if args.ui == "web":
+        try:
+            # Imported here: the console must work without the web packages.
+            from cardy.ui.web import run_web_app
+        except ImportError as exc:
+            output_fn(
+                f'The web UI needs extra packages: pip install -e ".[web]" ({exc})'
+            )
+            return 2
+        try:
+            return run_web_app(
+                engine_factory=resolved_factory,
+                shutdown_mode=args.shutdown_mode,
+                default_bind_host=args.bind_host,
+                default_bind_port=args.bind_port,
+                default_join_host=args.join_host,
+                socket_timeout=args.socket_timeout,
+                connect_timeout=args.connect_timeout,
+                web_port=args.web_port,
+                open_browser=not args.no_browser,
+                output_fn=output_fn,
+            )
+        except (ValueError, TypeError) as exc:
+            output_fn(f"Error: {exc}")
+            return 2
 
     try:
         result = run_app(
