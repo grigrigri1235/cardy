@@ -201,6 +201,12 @@ def test_app_full_host_and_joiner_game_flow_to_game_over(tmp_path: Path) -> None
     assert "Not your turn — card selection is disabled" in join_joined_output
     assert "Table Pile: 1 card(s) | Top Card: h1" in join_joined_output
     assert "Winner is Alice (player-1)." in join_joined_output
+    # The finished table, with the winning card, is drawn before the game over notice.
+    for text in (host_joined_output, join_joined_output):
+        before_notice = text.split("= GAME OVER =")[0]
+        assert "Game finished - Winner: Alice (player-1)" in before_notice
+        assert "Table Pile: 3 card(s) | Top Card: h2" in before_notice
+        assert text.count("= GAME OVER =") == 1
     assert "  1. h1" not in join_joined_output
     assert "  2. h2" not in join_joined_output
 
@@ -949,16 +955,16 @@ def test_app_president_style_pass_flow_shows_labels_and_reset(
     # Server display labels in the hand and in the Last Action line.
     assert "  1. 10 spades" in alice_text
     assert "  2. Q hearts" in alice_text
-    assert "Last Action: Alice play (10 spades)" in bob_text
+    assert "Last Action: Alice played 10 spades" in bob_text
     assert "Top Card: 10 spades" in bob_text
 
     # Bob passes: Alice and Carol see the line.
     for text in (alice_text, carol_text):
-        assert "Last Action: Bob pass" in text
+        assert "Last Action: Bob passed" in text
 
     # Carol passes: the sub-round resets and Alice leads on a clean table.
-    assert "Last Action: Carol pass" in alice_text
-    reset_idx = alice_text.rindex("Last Action: Carol pass")
+    assert "Last Action: Carol passed" in alice_text
+    reset_idx = alice_text.rindex("Last Action: Carol passed")
     assert "Table Pile: 0 card(s)" in alice_text[reset_idx:]
 
     assert results["alice"].game_over is not None

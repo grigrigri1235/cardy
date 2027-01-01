@@ -37,6 +37,50 @@ from tests.doubles.fake_engine import (
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 
 
+def _zone(
+    zone_id: str,
+    label: str,
+    count: int,
+    *,
+    layout: str = "stack",
+    top_card: Any = None,
+) -> dict[str, Any]:
+    return {
+        "zone_id": zone_id,
+        "label": label,
+        "layout": layout,
+        "count": count,
+        "top_card": top_card,
+        "cards": [],
+    }
+
+
+def _field(key: str, label: str, value: Any) -> dict[str, Any]:
+    return {"key": key, "label": label, "value": value}
+
+
+def _simple(action_type: str, label: str) -> dict[str, Any]:
+    return {
+        "action_type": action_type,
+        "kind": "simple",
+        "label": label,
+        "style": "secondary",
+        "min_cards": None,
+        "max_cards": None,
+        "playable_card_ids": [],
+        "params_schema": None,
+        "choice_id": None,
+        "options": [],
+    }
+
+
+def _set_top_card(payload: dict[str, Any], card: Any) -> None:
+    payload["table"]["top_card"] = card
+    for zone in payload["zones"]:
+        if zone["zone_id"] == "table_pile":
+            zone["top_card"] = card
+
+
 def _sample_state_payload(
     *,
     phase: str = "PLAYING",
@@ -83,6 +127,14 @@ def _sample_state_payload(
             "top_card": {"card_id": top_card_id} if top_card_id is not None else None,
             "count": table_count,
         },
+        "zones": [
+            _zone(
+                "table_pile",
+                "Table Pile",
+                table_count,
+                top_card={"card_id": top_card_id} if top_card_id is not None else None,
+            )
+        ],
     }
 
 
@@ -378,7 +430,7 @@ def test_format_card_label_reads_display_and_falls_back() -> None:
 def test_cards_show_display_labels_and_badges() -> None:
     payload = _sample_state_payload(hand_ids=["c1", "c2"])
     payload["you"]["hand"] = [_card("c1", "Red 5"), _card("c2", "Wild", "+4", "ANY")]
-    payload["table"]["top_card"] = _card("c9", "Blue 3", "STOP")
+    _set_top_card(payload, _card("c9", "Blue 3", "STOP"))
 
     rendered = format_table_screen(payload)
 
@@ -406,10 +458,14 @@ def test_last_action_line_uses_summary_and_card_labels() -> None:
         "player_id": "p2",
         "username": "Bob",
         "action_type": "play",
-        "summary": "Bob: Play",
+        "summary": "played",
         "cards": [_card("c1", "K\u2660"), _card("c2", "Q\u2660")],
+        "details": {},
     }
-    assert "Last Action: Bob: Play (K\u2660, Q\u2660)" in format_table_screen(payload)
+    assert "Last Action: Bob played K\u2660, Q\u2660\n" in format_table_screen(payload)
+
+    payload["last_action"].update(action_type="draw", summary="drew a card", cards=[])
+    assert "Last Action: Bob drew a card\n" in format_table_screen(payload)
 
     payload["last_action"] = {"player_id": "p2", "action_type": "knock", "summary": ""}
     assert "Last Action: Bob knock\n" in format_table_screen(payload)
@@ -417,19 +473,23 @@ def test_last_action_line_uses_summary_and_card_labels() -> None:
 
 def test_zones_public_state_and_actions() -> None:
     payload = _sample_state_payload()
-    payload["zones"] = {
-        "table_pile": {"layout": "stack", "count": 7, "top_card": _card("t", "Seven")},
-        "draw_pile": {"layout": "facedown", "count": 12},
-        "market_row": {"layout": "grid", "count": 3},
-    }
+    payload["zones"] = [
+        _zone("draw_pile", "Draw Pile", 12, layout="facedown"),
+        _zone("table_pile", "Table Pile", 7, top_card=_card("t", "Seven")),
+        _zone("market_row", "Bazaar", 3, layout="grid"),
+    ]
     payload["public_state"] = {
         "draw_pile_count": 12,
         "turn_direction": -1,
-        "fields": {"active_colour": "red", "penalty": 0, "unset": None},
+        "fields": [
+            _field("active_colour", "Active Colour", "red"),
+            _field("penalty", "Cards Owed", 0),
+            _field("unset", "Not Yet Set", None),
+        ],
     }
     payload["you"]["available_actions"] = [
-        {"action_type": "play", "label": "Play"},
-        {"action_type": "draw", "label": "Draw a card"},
+        _simple("play", "Play"),
+        _simple("draw", "Draw a card"),
     ]
 
     rendered = format_table_screen(payload)
@@ -437,13 +497,64 @@ def test_zones_public_state_and_actions() -> None:
     assert (
         "Table Pile: 7 card(s) | Top Card: Seven\n"
         "Draw Pile: 12 card(s)\n"
-        "Market row: 3 card(s)\n"
+        "Bazaar: 3 card(s)\n"
         "Direction: <-\n"
-        "Active colour: red\n"
-        "Penalty: 0\n"
+        "Active Colour: red\n"
+        "Cards Owed: 0\n"
     ) in rendered
-    assert "Unset" not in rendered
+    assert "Not Yet Set" not in rendered
     assert "Actions:\n  play - Play\n  draw - Draw a card" in rendered
+
+
+def test_malformed_zones_fields_and_actions_are_skipped() -> None:
+    payload = _sample_state_payload()
+    payload["zones"] = [
+        None,
+        "junk_zone",
+        7,
+        {},
+        {"zone_id": "no_count", "label": "Countless"},
+        _zone("table_pile", "Table Pile", 2),
+        _zone("market_row", "Bazaar", 3),
+    ]
+    payload["public_state"] = {
+        "turn_direction": 1,
+        "fields": [
+            None,
+            "junk_field",
+            7,
+            {},
+            {"key": "no_value", "label": "Valueless"},
+            _field("mood", "Mood", "grim"),
+        ],
+    }
+    payload["you"]["available_actions"] = [
+        None,
+        "junk_action",
+        {},
+        _simple("hum", "Hum"),
+    ]
+
+    rendered = format_table_screen(payload)
+
+    for kept in ("Table Pile: 2 card(s)", "Bazaar: 3 card(s)", "Mood: grim"):
+        assert f"\n{kept}" in rendered
+    assert "Actions:\n  hum - Hum\n=" in rendered
+    for skipped in ("junk", "Countless", "Valueless", "no_value", "None"):
+        assert skipped not in rendered
+
+
+@pytest.mark.parametrize("wrong", [None, "junk", 7, {"junk": {"count": 1}}])
+def test_zones_and_fields_that_are_no_list_are_ignored(wrong: Any) -> None:
+    payload = _sample_state_payload(table_count=4)
+    payload["zones"] = wrong
+    payload["public_state"] = {"turn_direction": 1, "fields": wrong}
+
+    rendered = format_table_screen(payload)
+
+    assert "Table Pile: 4 card(s)" in rendered
+    assert "Direction: ->\nOpponents:" in rendered
+    assert "junk" not in rendered.lower()
 
 
 def test_optional_parts_are_left_out_when_missing() -> None:
@@ -478,11 +589,11 @@ def test_control_codes_from_the_message_never_reach_the_terminal() -> None:
     bad = "x\x1b[2J\x07\x9b\u202e\r\ny\ud800"
     payload = _sample_state_payload(phase=bad, hand_ids=["c1"])
     payload["you"].update(username=bad, hand=[_card(bad, bad, bad)])
-    payload["you"]["available_actions"] = [{"action_type": bad, "label": bad}]
+    payload["you"]["available_actions"] = [_simple(bad, bad)]
     payload["players"][1].update(username=bad, player_id=bad, tags=[bad])
-    payload["table"]["top_card"] = {"card_id": bad}
-    payload["zones"] = {bad: {"count": 1}}
-    payload["public_state"] = {"turn_direction": 1, "fields": {bad: bad}}
+    _set_top_card(payload, {"card_id": bad})
+    payload["zones"].append(_zone(bad, bad, 1))
+    payload["public_state"] = {"turn_direction": 1, "fields": [_field(bad, bad, bad)]}
     payload["last_action"] = {"username": bad, "summary": bad, "cards": [bad]}
     payload["pending_choice"] = {
         "player_id": "p1",
@@ -541,9 +652,9 @@ def test_opponent_line_past_79_columns_is_not_broken() -> None:
 def test_other_long_server_texts_are_shown_whole() -> None:
     long = "word " * 100 + "end"
     payload = _sample_state_payload()
-    payload["last_action"] = {"summary": long}
-    payload["public_state"] = {"fields": {"note": long}}
-    payload["you"]["available_actions"] = [{"action_type": "play", "label": long}]
+    payload["last_action"] = {"username": "Bob", "summary": long}
+    payload["public_state"] = {"fields": [_field("note", "Note", long)]}
+    payload["you"]["available_actions"] = [_simple("play", long)]
     payload["pending_choice"] = {
         "player_id": "p1",
         "prompt": long,
@@ -553,7 +664,7 @@ def test_other_long_server_texts_are_shown_whole() -> None:
     lines = format_table_screen(payload).split("\n")
 
     for expected in (
-        f"Last Action: {long}",
+        f"Last Action: Bob {long}",
         f"Note: {long}",
         long,
         f"  1. {long}",

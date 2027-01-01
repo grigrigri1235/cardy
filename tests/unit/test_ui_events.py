@@ -95,14 +95,21 @@ def _action(
     min_cards: int = 0,
     max_cards: int = 0,
     params: dict[str, Any] | None = None,
+    kind: str | None = None,
 ) -> dict[str, Any]:
+    kind = kind or ("card_selection" if max_cards else "simple")
+    takes_cards = kind == "card_selection"
     return {
         "action_type": action_type,
+        "kind": kind,
         "label": label,
+        "style": "primary" if takes_cards else "secondary",
         "playable_card_ids": list(cards or []),
-        "min_cards": min_cards,
-        "max_cards": max_cards,
-        "params_schema": params or {},
+        "min_cards": min_cards if takes_cards else None,
+        "max_cards": max_cards if takes_cards else None,
+        "params_schema": params,
+        "choice_id": None,
+        "options": [],
     }
 
 
@@ -155,6 +162,16 @@ def _make_state_payload(
             "top_card": {"card_id": top_card_id} if top_card_id is not None else None,
             "count": table_count,
         },
+        "zones": [
+            {
+                "zone_id": "table_pile",
+                "label": "Table Pile",
+                "layout": "stack",
+                "count": table_count,
+                "top_card": {"card_id": top_card_id} if top_card_id is not None else None,
+                "cards": [],
+            }
+        ],
     }
     if reason is not None:
         payload["reason"] = reason
@@ -1635,6 +1652,44 @@ def test_other_players_choice_is_waited_for_even_on_active_turn() -> None:
     )
     assert prompts == []
     assert "Waiting for Bob: Pick a shape" in "\n".join(outputs)
+
+
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        (["hum"], [("hum", {})]),
+        (["Hum Loudly"], [("hum", {})]),
+        # A simple action takes no cards, so none of these is a move.
+        (["1"], []),
+        (["a1"], []),
+        (["1,2"], []),
+        (["hum 1"], []),
+    ],
+)
+def test_simple_action_never_sends_cards(
+    typed: list[str], sent: list[tuple[str, dict[str, Any]]]
+) -> None:
+    client, outputs, prompts = _play_console(_made_up_turn(_HUM), typed)
+    assert client.sent == sent
+    if not sent:
+        assert len(prompts) == 2
+        assert any(line.startswith("Invalid") for line in outputs)
+
+
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        ("shed", [("shed", {})]),
+        ("1", [("shed", {"card_ids": ["a1"]})]),
+        ("shed a2", [("shed", {"card_ids": ["a2"]})]),
+    ],
+)
+def test_card_action_that_needs_no_card_takes_one_or_none(
+    typed: str, sent: list[tuple[str, dict[str, Any]]]
+) -> None:
+    shed = _action("shed", "Shed", ["a1", "a2"], 0, 1, kind="card_selection")
+    client, _, _ = _play_console(_made_up_turn(_HUM, shed), [typed])
+    assert client.sent == sent
 
 
 @pytest.mark.parametrize("typed", [["bid", "5"], ["hum"], ["1"]])

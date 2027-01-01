@@ -48,14 +48,34 @@ def action(
     max_cards: int = 0,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    takes_cards = max_cards > 0
     return {
         "action_type": action_type,
+        "kind": "card_selection" if takes_cards else "simple",
         "label": label,
+        "style": "primary" if takes_cards else "secondary",
         "playable_card_ids": list(playable),
-        "min_cards": min_cards,
-        "max_cards": max_cards,
-        "params_schema": params or {},
+        "min_cards": min_cards if takes_cards else None,
+        "max_cards": max_cards if takes_cards else None,
+        "params_schema": params,
+        "choice_id": None,
+        "options": [],
     }
+
+
+def zone(zone_id: str, label: str, layout: str, count: int, top: Any = None) -> dict[str, Any]:
+    return {
+        "zone_id": zone_id,
+        "label": label,
+        "layout": layout,
+        "count": count,
+        "top_card": top,
+        "cards": [],
+    }
+
+
+def field(key: str, label: str, value: Any) -> dict[str, Any]:
+    return {"key": key, "label": label, "value": value}
 
 
 HAND = [card("k-1", "~umami~", ("shiny",)), card("k-2", "~brine~"), card("k-3", "~smoke~")]
@@ -93,11 +113,11 @@ def state(**changes: Any) -> dict[str, Any]:
         },
         "players": [player("p1", "Ada", True), player("p2", "Bo", False)],
         "table": {"cards": [], "top_card": None, "count": 0},
-        "zones": {
-            "table_pile": {"layout": "stack", "count": 0, "cards": [], "top_card": None},
-            "lantern_row": {"layout": "grid", "count": 2},
-        },
-        "public_state": {"draw_pile_count": None, "turn_direction": 1, "fields": {}},
+        "zones": [
+            zone("table_pile", "Table Pile", "stack", 0),
+            zone("lantern_row", "Lantern Row", "grid", 2),
+        ],
+        "public_state": {"draw_pile_count": None, "turn_direction": 1, "fields": []},
         "pending_choice": None,
         "last_action": None,
     }
@@ -242,10 +262,10 @@ def test_card_without_short_label_shows_card_id_even_with_rank_and_suit(display:
 def test_hand_and_top_card_are_drawn_with_short_labels() -> None:
     top = card("k-7", "~ash~", ("rare",))
     pile = {"cards": [top], "top_card": top, "count": 1}
-    zones = {
-        "table_pile": {"layout": "stack", **pile},
-        "lantern_row": {"layout": "grid", "count": 2},
-    }
+    zones = [
+        zone("table_pile", "Table Pile", "stack", 1, top),
+        zone("lantern_row", "Lantern Row", "grid", 2),
+    ]
     run = screen(state(table=pile, zones=zones))
     assert "Table Pile: 1 card(s) | Top Card: ~ash~" in run.text
     for number, label in enumerate(("~umami~", "~brine~", "~smoke~"), 1):
@@ -267,11 +287,11 @@ def test_passed_flag_from_an_old_server_draws_no_marker() -> None:
 @pytest.mark.parametrize(
     ("summary", "cards", "expected"),
     [
-        ("Bo traded a lantern", [], "Last Action: Bo traded a lantern"),
-        ("Bo: Barter", ["~ash~"], "Last Action: Bo: Barter (~ash~)"),
-        ("Bo: Bundle", ["~ash~", "~fog~"], "Last Action: Bo: Bundle (~ash~, ~fog~)"),
+        ("traded a lantern", [], "Last Action: Bo traded a lantern"),
+        ("bartered", ["~ash~"], "Last Action: Bo bartered ~ash~"),
+        ("bundled", ["~ash~", "~fog~"], "Last Action: Bo bundled ~ash~, ~fog~"),
         ("", [], "Last Action: Bo hum_loudly"),
-        ("", ["~ash~"], "Last Action: Bo hum_loudly (~ash~)"),
+        ("", ["~ash~"], "Last Action: Bo hum_loudly ~ash~"),
     ],
 )
 def test_last_action_line(summary: str, cards: list[str], expected: str) -> None:
@@ -296,7 +316,11 @@ def test_public_state_is_drawn_after_the_table_pile(direction: int, arrow: str) 
     public = {
         "draw_pile_count": 17,
         "turn_direction": direction,
-        "fields": {"market_mood": "grim", "tolls_paid": 0, "hidden_moon": None},
+        "fields": [
+            field("market_mood", "Mood of the Market", "grim"),
+            field("tolls_paid", "Tolls Paid", 0),
+            field("hidden_moon", "Hidden Moon", None),
+        ],
     }
     run = screen(state(public_state=public))
     pile = next(i for i, line in enumerate(run.lines) if line.startswith("Table Pile"))
@@ -304,15 +328,16 @@ def test_public_state_is_drawn_after_the_table_pile(direction: int, arrow: str) 
     for expected in (
         "Draw Pile: 17 card(s)",
         f"Direction: {arrow}",
-        "Market mood: grim",
-        "Tolls paid: 0",
+        "Lantern Row: 2 card(s)",
+        "Mood of the Market: grim",
+        "Tolls Paid: 0",
     ):
         assert expected in after, f"expected {expected!r} after Table Pile:\n{run.text}"
     assert "hidden moon" not in run.text.lower(), "a null field must not be drawn"
 
 
 def test_empty_draw_pile_is_drawn_and_a_missing_one_is_not() -> None:
-    public = {"draw_pile_count": 0, "turn_direction": 1, "fields": {}}
+    public = {"draw_pile_count": 0, "turn_direction": 1, "fields": []}
     assert "Draw Pile: 0 card(s)" in screen(state(public_state=public)).lines
     run = screen(state())
     assert "Direction: ->" in run.lines, run.text
