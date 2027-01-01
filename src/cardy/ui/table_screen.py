@@ -7,14 +7,9 @@ nor a game file can send control codes to the terminal.
 
 from __future__ import annotations
 
-import textwrap
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
-
-_WIDTH = 79
-_MAX_NAME = 60
-_MAX_TEXT = 200
 
 # Control characters, lone surrogates and line or paragraph separators.
 _UNSAFE_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
@@ -38,20 +33,6 @@ def _clean(value: Any) -> str:
         ):
             kept.append(char)
     return "".join(kept).strip()
-
-
-def _clip(value: Any, limit: int = _MAX_NAME) -> str:
-    """Clean *value* and cut it to at most *limit* characters."""
-    text = _clean(value)
-    return text if len(text) <= limit else f"{text[: limit - 3]}..."
-
-
-def _wrap(line: str) -> list[str]:
-    if len(line) <= _WIDTH:
-        return [line]
-    return textwrap.wrap(
-        line, _WIDTH, subsequent_indent="    ", break_on_hyphens=False
-    )
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -152,14 +133,14 @@ def format_card_label(card: Any) -> str:
 def _card_text(card: Any) -> str:
     """The card's label followed by its badges, as drawn on the screen."""
     display = _mapping(card.get("display")) if isinstance(card, Mapping) else {}
-    badges = (_clip(badge) for badge in _items(display.get("badge_pills")))
-    parts = [_clip(format_card_label(card))]
+    badges = (_clean(badge) for badge in _items(display.get("badge_pills")))
+    parts = [format_card_label(card)]
     parts.extend(f"[{badge}]" for badge in badges if badge)
     return " ".join(parts)
 
 
 def _tag_markers(tags: Any) -> str:
-    names = (_clip(tag).replace("_", " ").upper() for tag in _items(tags))
+    names = (_clean(tag).replace("_", " ").upper() for tag in _items(tags))
     return "".join(f" [{name}]" for name in names if name)
 
 
@@ -191,19 +172,19 @@ def format_last_action_line(
         return "Last Action: (none)"
 
     raw_id = last_action.get("player_id")
-    name = _clip(last_action.get("username"))
+    name = _clean(last_action.get("username"))
     if not name and isinstance(raw_id, str) and player_names:
-        name = _clip(player_names.get(raw_id))
-    name = name or _clip(raw_id) or "Someone"
+        name = _clean(player_names.get(raw_id))
+    name = name or _clean(raw_id) or "Someone"
 
-    text = _clip(last_action.get("summary"), _MAX_TEXT)
+    text = _clean(last_action.get("summary"))
     if not text:
-        kind = _clip(last_action.get("action_type"))
+        kind = _clean(last_action.get("action_type"))
         if not kind:
             return "Last Action: (none)"
         text = f"{name} {kind}"
 
-    labels = [_clip(format_card_label(c)) for c in _items(last_action.get("cards"))]
+    labels = [format_card_label(c) for c in _items(last_action.get("cards"))]
     if labels:
         text = f"{text} ({', '.join(labels)})"
     return f"Last Action: {text}"
@@ -281,7 +262,7 @@ def resolve_card_selection(
 
 
 def _field_name(name: Any) -> str:
-    text = _clip(name).replace("_", " ")
+    text = _clean(name).replace("_", " ")
     return text[:1].upper() + text[1:]
 
 
@@ -310,11 +291,11 @@ def format_table_screen(
     player_names: dict[str, str] = {}
     for player in players_list:
         pid = player.get("player_id")
-        uname = _clip(player.get("username"))
+        uname = _clean(player.get("username"))
         if isinstance(pid, str) and pid and uname:
             player_names[pid] = uname
 
-    local_username = _clip(you_map.get("username"))
+    local_username = _clean(you_map.get("username"))
     if not local_username:
         local_username = player_names.get(resolved_local_id or "", "You")
 
@@ -329,7 +310,7 @@ def format_table_screen(
 
     def named(player_id: str) -> str:
         name = player_names.get(player_id)
-        shown_id = _clip(player_id)
+        shown_id = _clean(player_id)
         return f"{name} ({shown_id})" if name else shown_id
 
     if local_turn:
@@ -343,8 +324,8 @@ def format_table_screen(
     elif choice:
         chooser_id = choice.get("player_id")
         chooser = player_names.get(chooser_id) if isinstance(chooser_id, str) else None
-        chooser = chooser or _clip(chooser_id) or "Someone"
-        turn_line = f"Waiting for {chooser}: {_clip(choice.get('prompt'), _MAX_TEXT)}"
+        chooser = chooser or _clean(chooser_id) or "Someone"
+        turn_line = f"Waiting for {chooser}: {_clean(choice.get('prompt'))}"
     elif active_player_id is not None:
         turn_line = f"Turn: {named(active_player_id)} - waiting..."
     else:
@@ -376,7 +357,7 @@ def format_table_screen(
     for field_name, value in _mapping(public_state.get("fields")).items():
         if value is not None:
             public_lines.append(
-                f"{_field_name(field_name)}: {_clip(str(value), _MAX_TEXT)}"
+                f"{_field_name(field_name)}: {_clean(str(value))}"
             )
 
     opponents: list[Mapping[str, Any]] = []
@@ -417,20 +398,20 @@ def format_table_screen(
     action_lines: list[str] = []
     if local_turn:
         if choice:
-            choice_lines.append(_clip(choice.get("prompt"), _MAX_TEXT))
+            choice_lines.append(_clean(choice.get("prompt")))
             for idx, option in enumerate(_items(choice.get("options")), start=1):
-                label = _clip(_mapping(option).get("label"), _MAX_TEXT)
+                label = _clean(_mapping(option).get("label"))
                 choice_lines.append(f"  {idx}. {label}")
         for action in _items(you_map.get("available_actions")):
-            action_type = _clip(_mapping(action).get("action_type"))
+            action_type = _clean(_mapping(action).get("action_type"))
             if action_type:
-                label = _clip(_mapping(action).get("label"))
+                label = _clean(_mapping(action).get("label"))
                 action_lines.append(f"  {action_type} - {label}")
         if action_lines:
             action_lines.insert(0, "Actions:")
 
     player_header = (
-        f"{local_username} ({_clip(resolved_local_id)})"
+        f"{local_username} ({_clean(resolved_local_id)})"
         if resolved_local_id is not None
         else local_username
     )
@@ -446,7 +427,7 @@ def format_table_screen(
 
     lines = [
         "==================== TABLE ====================",
-        f"Player: {player_header} | Phase: {_clip(phase)}{_tag_markers(local_tags)}",
+        f"Player: {player_header} | Phase: {_clean(phase)}{_tag_markers(local_tags)}",
         turn_line,
         format_last_action_line(payload.get("last_action"), player_names),
         f"Table Pile: {table_count} card(s) | Top Card: {top_card_text}",
@@ -459,7 +440,7 @@ def format_table_screen(
         *action_lines,
         "===============================================",
     ]
-    return "\n".join(part for line in lines for part in _wrap(line))
+    return "\n".join(lines)
 
 
 def render_table_screen(
@@ -492,9 +473,9 @@ def format_game_over_notice(
         game_over_payload if isinstance(game_over_payload, Mapping) else {}
     )
 
-    winner_id = _clip(payload.get("winner_id")) or None
-    winner_username = _clip(payload.get("winner_username")) or None
-    reason = _clip(payload.get("reason"), _MAX_TEXT) or "unspecified"
+    winner_id = _clean(payload.get("winner_id")) or None
+    winner_username = _clean(payload.get("winner_username")) or None
+    reason = _clean(payload.get("reason")) or "unspecified"
 
     if winner_username and winner_id:
         winner_display = f"{winner_username} ({winner_id})"
@@ -505,7 +486,7 @@ def format_game_over_notice(
     else:
         winner_display = None
 
-    resolved_local = _clip(local_player_id) or None
+    resolved_local = _clean(local_player_id) or None
 
     if winner_display is None:
         outcome_line = "Result: Draw - no winner."

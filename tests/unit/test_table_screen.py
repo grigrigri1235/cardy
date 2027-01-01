@@ -503,20 +503,66 @@ def test_control_codes_from_the_message_never_reach_the_terminal() -> None:
         assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e\ud800]", text)
 
 
-def test_long_names_and_card_texts_do_not_break_the_layout() -> None:
-    long = "W" * 500
-    payload = _sample_state_payload(hand_ids=["c1"])
-    payload["you"]["hand"] = [_card("c1", long, long, long)]
-    payload["players"][1].update(username=long, tags=[long] * 5)
-    payload["last_action"] = {"summary": long, "cards": [_card("c2", long)] * 20}
-    payload["public_state"] = {"turn_direction": 1, "fields": {long: long}}
+def test_long_card_labels_are_shown_whole_and_can_be_typed() -> None:
+    stem = "Draw two cards and then give one of them to the player on your "
+    labels = [stem + "LEFT", stem + "RIGHT"]
+    payload = _sample_state_payload(hand_ids=["c1", "c2"])
+    payload["you"]["hand"] = [_card("c1", labels[0]), _card("c2", labels[1])]
 
-    lines = format_table_screen(payload).splitlines()
+    rendered = format_table_screen(payload)
 
-    assert max(len(line) for line in lines) <= 79
-    assert len(lines) < 80
-    # Input matching still needs the whole label.
-    assert extract_hand_labels(payload) == [long]
+    assert f"\n  1. {labels[0]}\n  2. {labels[1]}\n" in rendered
+    shown = extract_hand_labels(payload)
+    assert resolve_card_selection(labels[1], ["c1", "c2"], shown) == "c2"
+
+
+def test_long_player_name_is_shown_whole_on_one_line() -> None:
+    name = "Very long name " * 44
+    payload = _sample_state_payload()
+    payload["players"][1].update(username=name, tags=["napping"])
+
+    rendered = format_table_screen(payload)
+
+    assert f"\n  - {name.strip()} (p2): 3 card(s) [NAPPING]\n" in rendered
+
+
+def test_opponent_line_past_79_columns_is_not_broken() -> None:
+    name, player_id = "N" * 50, "i" * 19
+    payload = _sample_state_payload()
+    payload["players"][1].update(
+        username=name, player_id=player_id, tags=["napping"]
+    )
+
+    rendered = format_table_screen(payload)
+
+    assert f"\n  - {name} ({player_id}): 3 card(s) [NAPPING]\n" in rendered
+
+
+def test_other_long_server_texts_are_shown_whole() -> None:
+    long = "word " * 100 + "end"
+    payload = _sample_state_payload()
+    payload["last_action"] = {"summary": long}
+    payload["public_state"] = {"fields": {"note": long}}
+    payload["you"]["available_actions"] = [{"action_type": "play", "label": long}]
+    payload["pending_choice"] = {
+        "player_id": "p1",
+        "prompt": long,
+        "options": [{"value": "v", "label": long}],
+    }
+
+    lines = format_table_screen(payload).split("\n")
+
+    for expected in (
+        f"Last Action: {long}",
+        f"Note: {long}",
+        long,
+        f"  1. {long}",
+        f"  play - {long}",
+    ):
+        assert expected in lines
+    notice = format_game_over_notice({"winner_username": long, "reason": long})
+    assert f"Result: Winner is {long}." in notice.split("\n")
+    assert f"Reason: {long}" in notice.split("\n")
 
 
 @pytest.mark.parametrize("name", ["sample", "president"])
