@@ -160,6 +160,13 @@ function connect() {
   });
 }
 
+// One name, several names, or none.
+function winnerText(winner) {
+  const names = [winner ?? []].flat().filter(Boolean);
+  if (names.length === 0) return "No winner";
+  return names.length === 1 ? `Winner: ${names[0]}` : `Winners: ${names.join(", ")}`;
+}
+
 // ---- Incoming messages ----
 
 const builtIn = {
@@ -224,7 +231,7 @@ const builtIn = {
     hideError();
     closeChoice();
     if (table) drawActions();
-    $("game-over-winner").textContent = result.winner_username ?? "No winner";
+    $("game-over-winner").textContent = winnerText(result.winner_username);
     $("game-over-reason").textContent = words(result.reason ?? "");
     $("overlay-game-over").hidden = false;
     holdPage();

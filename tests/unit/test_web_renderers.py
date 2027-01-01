@@ -47,3 +47,9 @@ def test_unplayable_cards_keep_their_colour():
     rule = re.search(r"\.card\.unplayable \{(.*?)\}", source("styles.css"), re.S).group(1)
     assert "brightness" in rule
     assert "grayscale" not in rule
+
+
+def test_game_over_says_who_won():
+    text = source("app.js")
+    for wording in ("`Winner: ${", "`Winners: ${", '"No winner"'):
+        assert wording in text
