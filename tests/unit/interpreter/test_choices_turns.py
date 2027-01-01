@@ -37,7 +37,7 @@ def config(**places):
     card_display = {"accent_attr": "v", "accent_colors": {"a": "#112233"}}
     return GameConfig(
         deck_size=12, initial_hand_size=2, min_players=2, max_players=4, rules=rules,
-        card_display=card_display,
+        card_display=card_display, deck=[{"v": "1"}] * 12,
     )
 
 
