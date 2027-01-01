@@ -268,7 +268,12 @@ This is a complete config for a small game. Save it as `configs/shapes.json` and
           {"if": "card.shape == 'star'", "then": [{"do": "repeat_turn"}]}
         ]
       },
-      "pass": {"label": "Pass", "effects": []}
+      "draw": {
+        "label": "Draw",
+        "effects": [
+          {"do": "draw_cards", "player": "player_id", "count": 1, "auto_recycle": true, "keep_top": 1}
+        ]
+      }
     }
   }
 }
