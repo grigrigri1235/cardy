@@ -135,17 +135,17 @@ def play_over_web(configs: Path, config_name: str) -> dict[str, Any]:
     from cardy.engine.adapter import make_engine
     from cardy.ui.web.server import create_app
     from cardy.ui.web.session import WebSessionBridge
+    from tests.integration.test_web_ui_bridge import SocketCalls
 
     token, port = "smoke-token", 8123  # TestClient opens no real port
     origin = f"http://127.0.0.1:{port}"
     headers = {"X-Cardy-Token": token, "Origin": origin}
     bridges = [WebSessionBridge(engine_factory=make_engine), WebSessionBridge()]
-    clients = [
-        TestClient(
-            create_app(bridge, token=token, port=port, config_dir=configs), base_url=origin
-        )
+    calls = [
+        SocketCalls(create_app(bridge, token=token, port=port, config_dir=configs))
         for bridge in bridges
     ]
+    clients = [TestClient(app, base_url=origin) for app in calls]
     try:
         with clients[0] as host, clients[1] as guest:
             hosted = host.post(
@@ -159,8 +159,8 @@ def play_over_web(configs: Path, config_name: str) -> dict[str, Any]:
             )
             assert joined.status_code == 200, joined.text
             url = f"/ws?token={token}"
-            with host.websocket_connect(url, headers={"Origin": origin}) as first:
-                with guest.websocket_connect(url, headers={"Origin": origin}) as second:
+            with calls[0].connect(host, url, {"Origin": origin}) as first:
+                with calls[1].connect(guest, url, {"Origin": origin}) as second:
                     sockets = [first, second]
                     while len(read_until(first, "LOBBY_UPDATE")["payload"]["players"]) < 2:
                         pass
