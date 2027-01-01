@@ -87,6 +87,9 @@ _FITTING = {
     "value": ("null", "bool", "int", "string"),
 }
 
+MAX_IF_DEPTH = 32
+"""How many ``if`` effects can be inside each other."""
+
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 _PARAMETER_TYPES = {"string": str, "integer": int, "boolean": bool, "option": str}
@@ -143,6 +146,7 @@ class _Scope:
     place: str
     names: Mapping[str, str]
     params: frozenset[str] = frozenset()
+    if_depth: int = 0
 
 
 def _scope(place: str, params: frozenset[str] = frozenset()) -> _Scope:
@@ -365,10 +369,13 @@ class _Checker:
     def _effect(self, value: object, path: str, scope: _Scope) -> None:
         effect = _object(value, path)
         if "if" in effect:
+            if scope.if_depth == MAX_IF_DEPTH:
+                raise _fault(path, f"'if' nested more than {MAX_IF_DEPTH} deep")
             _keys(effect, path, ("if", "then"), ("else",))
             self._expression(effect["if"], f"{path}.if", scope, "bool")
-            self._effects(effect["then"], f"{path}.then", scope)
-            self._effects(effect.get("else", []), f"{path}.else", scope)
+            inner = replace(scope, if_depth=scope.if_depth + 1)
+            self._effects(effect["then"], f"{path}.then", inner)
+            self._effects(effect.get("else", []), f"{path}.else", inner)
             return
         name = effect.get("do")
         block = PRIMITIVE_REGISTRY.get(name) if isinstance(name, str) else None
