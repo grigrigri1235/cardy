@@ -11,10 +11,12 @@ from cardy.contracts.engine import (
     ACTION_PASS,
     ACTION_PLAY,
     CUSTOM_STATE_PASSED_PLAYERS,
+    AvailableAction,
     EngineResult,
     GameAction,
     GamePhase,
     LastAction,
+    PendingChoice,
     PlayCardAction,
     freeze_custom_state,
 )
@@ -64,6 +66,7 @@ class FakePlayer:
     player_id: str
     username: str
     hand: FakeHand
+    tags: tuple[str, ...] = ()
 
 
 class FakeTable:
@@ -97,6 +100,15 @@ class FakeGameState:
     custom_state: Mapping[str, Any] = field(
         default_factory=lambda: freeze_custom_state({CUSTOM_STATE_PASSED_PLAYERS: ()})
     )
+    public_state: Mapping[str, Any] = field(
+        default_factory=lambda: freeze_custom_state(
+            {"draw_pile_count": None, "turn_direction": 1, "fields": {}}
+        )
+    )
+    available_actions: tuple[AvailableAction, ...] = ()
+    pending_choice: PendingChoice | None = None
+    card_display: Mapping[str, Any] | None = None
+    game_name: str = "cardy"
 
 
 class FakeGameEngine:

@@ -12,7 +12,12 @@ from cardy.protocol.framing import (
 )
 from cardy.protocol.messages import (
     PLAYER_FIELD_HAS_PASSED,
+    PLAYER_FIELD_TAGS,
     STATE_FIELD_LAST_ACTION,
+    STATE_FIELD_PENDING_CHOICE,
+    STATE_FIELD_PUBLIC_STATE,
+    STATE_FIELD_ZONES,
+    YOU_FIELD_AVAILABLE_ACTIONS,
     MessageType,
     ProtocolMessageError,
     WireMessage,
@@ -22,7 +27,12 @@ from cardy.protocol.messages import (
 
 __all__ = [
     "PLAYER_FIELD_HAS_PASSED",
+    "PLAYER_FIELD_TAGS",
     "STATE_FIELD_LAST_ACTION",
+    "STATE_FIELD_PENDING_CHOICE",
+    "STATE_FIELD_PUBLIC_STATE",
+    "STATE_FIELD_ZONES",
+    "YOU_FIELD_AVAILABLE_ACTIONS",
     "DEFAULT_MAX_FRAME_BYTES",
     "FrameReader",
     "FrameTooLargeError",

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import itertools
 import json
-from collections.abc import Mapping
+import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from cardy.contracts.engine import freeze_custom_state
 from cardy.contracts.errors import InvalidConfigError
 
 _REQUIRED_INT_FIELDS = (
@@ -21,6 +24,7 @@ _REQUIRED_INT_FIELDS = (
 
 _END_CONDITIONS = ("empty_hand",)
 
+# DEPRECATED — remove in S3-G1
 HOOK_NAMES = (
     "validate_action",
     "apply_action",
@@ -43,8 +47,21 @@ _KNOWN_FIELDS = frozenset(
         "shuffle_seed",
         "deck",
         "hooks",
+        "rules",
+        "card_display",
     )
 )
+
+
+_GROUP_KEYS = ("attributes", "for_each", "copies")
+
+_TEMPLATE_KEYS = ("corner_template", "center_template", "short_template", "label_template")
+_MAP_KEYS = ("display_maps", "center_maps", "symbol_maps", "badge_map")
+_CARD_DISPLAY_KEYS = frozenset(
+    (*_TEMPLATE_KEYS, *_MAP_KEYS, "accent_attr", "accent_colors")
+)
+_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 def _validate_positive_int(value: Any, field_name: str) -> int:
@@ -81,12 +98,97 @@ def _normalize_hooks(value: Any) -> Mapping[str, str] | None:
     return MappingProxyType(hooks)
 
 
-def _normalize_deck(value: Any) -> tuple[Mapping[str, str], ...] | None:
+def _check_card_attribute(where: str, name: Any, attr: Any) -> None:
+    if not isinstance(name, str) or not name.strip():
+        raise InvalidConfigError(f"{where} has an invalid attribute name {name!r}.")
+    if name == "card_id":
+        raise InvalidConfigError(
+            f"{where} must not define 'card_id'; ids are assigned by the engine."
+        )
+    if not isinstance(attr, str) or not attr.strip():
+        raise InvalidConfigError(
+            f"{where} attribute '{name}' must be a non-empty string, got {attr!r}."
+        )
+
+
+def _deck_size_error(deck_size: int, count: int) -> InvalidConfigError:
+    return InvalidConfigError(
+        f"Config field 'deck_size' ({deck_size}) must equal the number "
+        f"of cards in 'deck' ({count})."
+    )
+
+
+def _parse_group(
+    where: str, group: Any
+) -> tuple[Mapping[str, str], Mapping[str, Any], int]:
+    """Check one deck group and return its (attributes, for_each, copies)."""
+    if not isinstance(group, Mapping):
+        raise InvalidConfigError(f"{where} must be an object, got {type(group).__name__}.")
+    unknown = sorted(str(key) for key in group if key not in _GROUP_KEYS)
+    if unknown:
+        raise InvalidConfigError(f"{where} has unknown key(s): {', '.join(unknown)}.")
+    if "attributes" not in group and "for_each" not in group:
+        raise InvalidConfigError(f"{where} needs 'attributes' or 'for_each'.")
+    for key in ("attributes", "for_each"):
+        if key in group and (not isinstance(group[key], Mapping) or not group[key]):
+            raise InvalidConfigError(f"{where}.{key} must be a non-empty object.")
+
+    attributes = group.get("attributes", {})
+    for name, attr in attributes.items():
+        _check_card_attribute(f"{where}.attributes", name, attr)
+
+    for_each = group.get("for_each", {})
+    for name, values in for_each.items():
+        if not isinstance(values, (list, tuple)) or not values:
+            raise InvalidConfigError(
+                f"{where}.for_each attribute '{name}' must be a non-empty list."
+            )
+        for attr in values:
+            _check_card_attribute(f"{where}.for_each", name, attr)
+        if len(set(values)) != len(values):
+            raise InvalidConfigError(f"{where}.for_each attribute '{name}' repeats a value.")
+
+    both = sorted(set(attributes) & set(for_each))
+    if both:
+        raise InvalidConfigError(
+            f"{where} sets {', '.join(both)} in both 'attributes' and 'for_each'."
+        )
+
+    copies = group.get("copies", 1)
+    if isinstance(copies, bool) or not isinstance(copies, int) or copies < 1:
+        raise InvalidConfigError(f"{where}.copies must be an integer >= 1, got {copies!r}.")
+    return attributes, for_each, copies
+
+
+def _expand_groups(groups: Any, deck_size: int) -> tuple[Mapping[str, str], ...]:
+    if not isinstance(groups, (list, tuple)) or not groups:
+        raise InvalidConfigError("Config field 'deck.groups' must be a non-empty list.")
+    parsed = [_parse_group(f"deck.groups[{i}]", group) for i, group in enumerate(groups)]
+    # Compare the count first, so that a huge 'copies' is never expanded.
+    count = sum(
+        copies * math.prod(len(values) for values in for_each.values())
+        for _, for_each, copies in parsed
+    )
+    if count != deck_size:
+        raise _deck_size_error(deck_size, count)
+
+    cards: list[Mapping[str, str]] = []
+    for attributes, for_each, copies in parsed:
+        for combination in itertools.product(*for_each.values()):
+            card = MappingProxyType({**attributes, **dict(zip(for_each, combination))})
+            cards.extend([card] * copies)
+    return tuple(cards)
+
+
+def _normalize_deck(value: Any, deck_size: int) -> tuple[Mapping[str, str], ...] | None:
     if value is None:
         return None
-    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+    if isinstance(value, Mapping) and set(value) == {"groups"}:
+        return _expand_groups(value["groups"], deck_size)
+    if not isinstance(value, (list, tuple)):
         raise InvalidConfigError(
-            f"Config field 'deck' must be a list of card objects or null, got {type(value).__name__}."
+            "Config field 'deck' must be a list of card objects, an object with "
+            f"one key 'groups', or null, got {type(value).__name__}."
         )
     if not value:
         raise InvalidConfigError("Config field 'deck' must not be empty.")
@@ -98,26 +200,116 @@ def _normalize_deck(value: Any) -> tuple[Mapping[str, str], ...] | None:
             )
         if not card:
             raise InvalidConfigError(f"Deck entry {index} must not be empty.")
-        for key, attr in card.items():
-            if not isinstance(key, str) or not key.strip():
-                raise InvalidConfigError(
-                    f"Deck entry {index} has an invalid attribute name {key!r}."
-                )
-            if key == "card_id":
-                raise InvalidConfigError(
-                    f"Deck entry {index} must not define 'card_id'; ids are assigned by the engine."
-                )
-            if not isinstance(attr, str) or not attr.strip():
-                raise InvalidConfigError(
-                    f"Deck entry {index} attribute '{key}' must be a non-empty string, got {attr!r}."
-                )
-        if cards and set(card) != set(cards[0]):
-            raise InvalidConfigError(
-                f"Deck entry {index} has attributes {sorted(card)} but entry 0 has "
-                f"{sorted(cards[0])}; all cards must use the same attribute names."
-            )
+        for name, attr in card.items():
+            _check_card_attribute(f"Deck entry {index}", name, attr)
         cards.append(MappingProxyType(dict(card)))
+    if len(cards) != deck_size:
+        raise _deck_size_error(deck_size, len(cards))
     return tuple(cards)
+
+
+def _normalize_object(value: Any, field_name: str) -> Mapping[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise InvalidConfigError(
+            f"Config field '{field_name}' must be an object or null, got {type(value).__name__}."
+        )
+    return freeze_custom_state(value)
+
+
+def _check_text(where: str, value: Any) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidConfigError(f"{where} must be a non-empty string, got {value!r}.")
+
+
+def _check_mapping(where: str, value: Any) -> None:
+    if not isinstance(value, Mapping):
+        raise InvalidConfigError(f"{where} must be an object, got {type(value).__name__}.")
+    if any(not isinstance(key, str) or not key.strip() for key in value):
+        raise InvalidConfigError(f"{where} has an empty or non-text name.")
+
+
+def _check_attribute_exists(where: str, name: str, attributes: frozenset[str]) -> None:
+    if name not in attributes:
+        raise InvalidConfigError(
+            f"{where} names the attribute {name!r}, which no card in 'deck' has."
+        )
+
+
+def _check_card_display(
+    display: Mapping[str, Any], deck: tuple[Mapping[str, str], ...] | None
+) -> None:
+    unknown = sorted(str(key) for key in display if key not in _CARD_DISPLAY_KEYS)
+    if unknown:
+        raise InvalidConfigError(f"card_display has unknown key(s): {', '.join(unknown)}.")
+    attributes = frozenset(name for card in deck or () for name in card)
+
+    for key in _TEMPLATE_KEYS:
+        if key not in display:
+            continue
+        where = f"card_display.{key}"
+        template = display[key]
+        _check_text(where, template)
+        rest = _PLACEHOLDER_RE.sub("", template)
+        if "{" in rest or "}" in rest:
+            raise InvalidConfigError(
+                f"{where} has a stray '{{' or '}}' outside a '{{name}}' placeholder: "
+                f"{template!r}."
+            )
+        for name in _PLACEHOLDER_RE.findall(template):
+            _check_attribute_exists(where, name, attributes)
+
+    for key in _MAP_KEYS:
+        if key not in display:
+            continue
+        where = f"card_display.{key}"
+        _check_mapping(where, display[key])
+        for name, values in display[key].items():
+            _check_attribute_exists(where, name, attributes)
+            _check_mapping(f"{where}.{name}", values)
+            for value, text in values.items():
+                entry = f"{where}.{name}.{value}"
+                if key == "badge_map" and isinstance(text, tuple):
+                    if not text:
+                        raise InvalidConfigError(f"{entry} must not be an empty list.")
+                    for item in text:
+                        _check_text(entry, item)
+                else:
+                    _check_text(entry, text)
+
+    if "accent_attr" in display:
+        _check_text("card_display.accent_attr", display["accent_attr"])
+        _check_attribute_exists(
+            "card_display.accent_attr", display["accent_attr"], attributes
+        )
+
+    if "accent_colors" in display:
+        colors = display["accent_colors"]
+        _check_mapping("card_display.accent_colors", colors)
+        for value, color in colors.items():
+            if not isinstance(color, str) or not _HEX_COLOR_RE.fullmatch(color):
+                raise InvalidConfigError(
+                    f"card_display.accent_colors.{value} must be a '#rrggbb' color, "
+                    f"got {color!r}."
+                )
+
+    has_attr = "accent_attr" in display
+    has_colors = "accent_colors" in display
+    only_default = has_colors and set(display["accent_colors"]) == {"default"}
+    if has_attr != has_colors and not only_default:
+        raise InvalidConfigError(
+            "card_display.accent_attr and card_display.accent_colors must be given together."
+        )
+
+
+def _thaw(value: Any) -> Any:
+    """Return plain dicts and lists for a deep-frozen JSON value."""
+    if isinstance(value, Mapping):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(item) for item in value]
+    return value
 
 
 def _validate_optional_int(value: Any, field_name: str) -> int | None:
@@ -145,12 +337,14 @@ class GameConfig:
     clients.
 
     ``deck`` optionally lists card definitions, e.g.
-    ``[{"rank": "10", "suit": "spades"}, ...]``. Each entry is a non-empty
-    object of non-empty string attributes (no ``card_id``). ``None`` means
-    blank cards. ``hooks`` optionally maps a hook name from ``HOOK_NAMES`` to
-    a ``"module.path:callable"`` string, e.g.
-    ``{"validate_action": "cardy.games.president:validate_action"}``.
-    Only the string syntax is checked here.
+    ``[{"shape": "circle", "size": "2"}, ...]``. Each entry is a non-empty
+    object of non-empty string attributes (no ``card_id``). A JSON file may
+    give ``{"groups": [...]}`` instead, which is expanded to that list here.
+    ``None`` means blank cards. ``hooks`` optionally maps a hook name from
+    ``HOOK_NAMES`` to a ``"module.path:callable"`` string.
+    Only the string syntax is checked here. ``rules`` is an optional object
+    that is only frozen here; the rule interpreter validates its content.
+    ``card_display`` optionally says how cards look; it is checked here.
     """
 
     deck_size: int
@@ -163,6 +357,8 @@ class GameConfig:
     shuffle_seed: int | None = None
     deck: tuple[Mapping[str, str], ...] | None = field(default=None, hash=False)
     hooks: Mapping[str, str] | None = field(default=None, hash=False)
+    rules: Mapping[str, Any] | None = field(default=None, hash=False)
+    card_display: Mapping[str, Any] | None = field(default=None, hash=False)
 
     def __reduce__(self) -> tuple[Any, ...]:
         # mappingproxy cannot be pickled or deep-copied; rebuild from plain containers.
@@ -171,6 +367,8 @@ class GameConfig:
             values["deck"] = [dict(card) for card in self.deck]
         if self.hooks is not None:
             values["hooks"] = dict(self.hooks)
+        values["rules"] = _thaw(self.rules)
+        values["card_display"] = _thaw(self.card_display)
         return (_rebuild_config, (values,))
 
     def __post_init__(self) -> None:
@@ -223,14 +421,14 @@ class GameConfig:
 
         _validate_optional_int(self.shuffle_seed, "shuffle_seed")
 
-        object.__setattr__(self, "deck", _normalize_deck(self.deck))
+        object.__setattr__(self, "deck", _normalize_deck(self.deck, self.deck_size))
         object.__setattr__(self, "hooks", _normalize_hooks(self.hooks))
-
-        if self.deck is not None and len(self.deck) != self.deck_size:
-            raise InvalidConfigError(
-                f"Config field 'deck_size' ({self.deck_size}) must equal the number "
-                f"of cards in 'deck' ({len(self.deck)})."
-            )
+        object.__setattr__(self, "rules", _normalize_object(self.rules, "rules"))
+        object.__setattr__(
+            self, "card_display", _normalize_object(self.card_display, "card_display")
+        )
+        if self.card_display is not None:
+            _check_card_display(self.card_display, self.deck)
 
     @classmethod
     def from_dict(cls, data: Any) -> GameConfig:
@@ -264,6 +462,8 @@ class GameConfig:
             shuffle_seed=data.get("shuffle_seed"),
             deck=data.get("deck"),
             hooks=data.get("hooks"),
+            rules=data.get("rules"),
+            card_display=data.get("card_display"),
         )
 
     @classmethod
@@ -306,6 +506,10 @@ class GameConfig:
             data["deck"] = [dict(card) for card in self.deck]
         if self.hooks is not None:
             data["hooks"] = dict(self.hooks)
+        if self.rules is not None:
+            data["rules"] = _thaw(self.rules)
+        if self.card_display is not None:
+            data["card_display"] = _thaw(self.card_display)
         return data
 
 
