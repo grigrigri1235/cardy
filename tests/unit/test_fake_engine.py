@@ -116,6 +116,7 @@ def test_action_play_plays_all_cards_in_order_and_sets_last_action() -> None:
     assert last is not None
     assert (last.player_id, last.username, last.action_type) == ("p1", "Alice", "play")
     assert [c.card_id for c in last.cards] == ["a2", "a1"]
+    assert last.summary == "played"
     assert last.cards[1].to_dict() == {"card_id": "a1", "rank": "3", "suit": "H"}
 
 
@@ -155,6 +156,7 @@ def test_pass_skips_passed_players_and_resets_sub_round() -> None:
     assert res.state.last_action is not None
     assert res.state.last_action.action_type == "pass"
     assert res.state.last_action.cards == ()
+    assert res.state.last_action.summary == "passed"
 
     engine.handle_action(_play("p3", "c1"))
     # p2 is skipped, so the turn returns to p1.
@@ -182,9 +184,12 @@ def test_fake_engine_publishes_actions_for_the_active_player() -> None:
     engine = FakeGameEngine(hands={"p1": ["c1", "c2"], "p2": ["c3"]})
     state = engine.start_game([("p1", "Alice"), ("p2", "Bob")])
     assert state.available_actions == (
-        AvailableAction("play", "Play", ("c1", "c2"), 1, 2),
-        AvailableAction("pass", "Pass"),
+        AvailableAction(
+            "play", "Play Card", ("c1", "c2"), 1, 2, kind="card_selection", style="primary"
+        ),
+        AvailableAction("pass", "Pass", kind="simple", style="secondary"),
     )
+    assert state.public_state["fields"] == ()
     finished = engine.handle_action(_play("p1", "c1", "c2")).state
     assert finished.available_actions == ()
 

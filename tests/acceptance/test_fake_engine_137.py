@@ -10,12 +10,16 @@ from tests.doubles.fake_engine import FakeGameEngine
 
 HANDS = {"player-1": ["a1", "a2"], "player-2": ["b1"], "player-3": ["c1"]}
 PLAY = {
-    "action_type": "play", "label": "Play", "playable_card_ids": ["a1", "a2"],
-    "min_cards": 1, "max_cards": 2, "params_schema": {},
+    "action_type": "play", "kind": "card_selection", "style": "primary",
+    "label": "Play Card", "playable_card_ids": ["a1", "a2"],
+    "min_cards": 1, "max_cards": 2, "params_schema": None,
+    "choice_id": None, "options": [],
 }
 PASS = {
-    "action_type": "pass", "label": "Pass", "playable_card_ids": [],
-    "min_cards": 0, "max_cards": 0, "params_schema": {},
+    "action_type": "pass", "kind": "simple", "style": "secondary",
+    "label": "Pass", "playable_card_ids": [],
+    "min_cards": None, "max_cards": None, "params_schema": None,
+    "choice_id": None, "options": [],
 }
 
 
@@ -45,7 +49,8 @@ def test_fake_engine_game_works_through_the_router() -> None:
         for player in players:
             state = player.expect("STATE_UPDATE")
             assert state["active_player_id"] == "player-2"
-            assert state["zones"]["table_pile"]["top_card"]["card_id"] == "a1"
+            zones = {zone["zone_id"]: zone for zone in state["zones"]}
+            assert zones["table_pile"]["top_card"]["card_id"] == "a1"
 
 
 def test_fake_engine_raises_invalid_action_for_other_types() -> None:

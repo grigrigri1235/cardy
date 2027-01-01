@@ -112,7 +112,7 @@ class FakeGameState:
     last_action: LastAction | None = None
     public_state: Mapping[str, Any] = field(
         default_factory=lambda: freeze_custom_state(
-            {"draw_pile_count": None, "turn_direction": 1, "fields": {}}
+            {"draw_pile_count": None, "turn_direction": 1, "fields": ()}
         )
     )
     available_actions: tuple[AvailableAction, ...] = ()
@@ -186,11 +186,22 @@ class FakeGameEngine:
             if player.player_id == self._active_player_id:
                 ids = tuple(card.card_id for card in player.hand.cards)
                 play = (
-                    (AvailableAction("play", "Play", ids, 1, len(ids)),)
+                    (
+                        AvailableAction(
+                            "play",
+                            "Play Card",
+                            ids,
+                            1,
+                            len(ids),
+                            kind="card_selection",
+                            style="primary",
+                        ),
+                    )
                     if ids
                     else ()
                 )
-                return (*play, AvailableAction("pass", "Pass"))
+                skip = AvailableAction("pass", "Pass", kind="simple", style="secondary")
+                return (*play, skip)
         return ()
 
     def start_game(self, players: Sequence[tuple[str, str]]) -> FakeGameState:
@@ -280,6 +291,7 @@ class FakeGameEngine:
             username=player.username,
             action_type="play",
             cards=played,
+            summary="played",
         )
 
         if len(player.hand) == 0:
@@ -310,6 +322,7 @@ class FakeGameEngine:
             player_id=passer.player_id,
             username=passer.username,
             action_type="pass",
+            summary="passed",
         )
 
         remaining = [p for p in self._players if p.player_id not in self._passed]
