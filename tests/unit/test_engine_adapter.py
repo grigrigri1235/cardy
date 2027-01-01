@@ -69,7 +69,7 @@ def exploding_engine_functions(monkeypatch: pytest.MonkeyPatch) -> None:
     for module, name in (
         (setup, "create_game"),
         (setup, "start_game"),
-        (rules, "play_card"),
+        (rules, "handle_action"),
         (rules, "next_turn"),
         (rules, "check_end"),
         (rules, "remove_player"),
@@ -268,7 +268,7 @@ def test_failed_start_keeps_previous_state(fakes: FakeEngineFunctions) -> None:
 # --- handle_action -----------------------------------------------------------
 
 
-def test_game_action_play_with_one_card_calls_play_card(
+def test_game_action_play_with_one_card_calls_handle_action(
     fakes: FakeEngineFunctions,
 ) -> None:
     engine = make_engine(_config())
@@ -279,7 +279,7 @@ def test_game_action_play_with_one_card_calls_play_card(
         GameAction(player_id, ACTION_PLAY, {"card_ids": [card_id]})
     )
 
-    assert fakes.calls[-1] == ("play_card", started, player_id, card_id)
+    assert fakes.calls[-1] == ("handle_action", started, player_id, card_id)
     assert engine.get_state() is result.state
 
 
@@ -305,7 +305,7 @@ def test_game_action_unsupported_raises_invalid_action_and_keeps_state(
     assert len(fakes.calls) == calls_before
 
 
-def test_handle_action_passes_action_to_play_card_and_stores_new_state(
+def test_handle_action_passes_action_to_handle_action_and_stores_new_state(
     fakes: FakeEngineFunctions,
 ) -> None:
     engine = make_engine(_config())
@@ -314,7 +314,7 @@ def test_handle_action_passes_action_to_play_card_and_stores_new_state(
 
     result = engine.handle_action(PlayCardAction(player_id, card_id))
 
-    assert fakes.calls[-1] == ("play_card", started, player_id, card_id)
+    assert fakes.calls[-1] == ("handle_action", started, player_id, card_id)
     assert isinstance(result, EngineResult)
     assert result.game_over is False
     assert result.winner_id is None
@@ -348,12 +348,12 @@ def test_handle_action_reports_draw_with_end_reason_and_no_winner(
     engine = make_engine(_config(max_turns=1))
     started = engine.start_game(ROUND_ONE)
 
-    def _draw(state: GameState, _player_id: str, _card_id: str) -> GameState:
+    def _draw(state: GameState, *_args: Any) -> GameState:
         return replace(
             state, phase=GamePhase.FINISHED, end_reason="max_turns", active_player_id=None
         )
 
-    monkeypatch.setattr(rules, "play_card", _draw)
+    monkeypatch.setattr(rules, "handle_action", _draw)
     result = engine.handle_action(PlayCardAction(*_active_card(started)))
 
     assert result.game_over is True
