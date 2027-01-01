@@ -189,7 +189,7 @@ def test_default_handshake_rejects_invalid_join_and_pre_join_commands() -> None:
     with CardyServer(socket_timeout=0.05) as server:
         with raw_tcp_client(server.host, server.port) as (sock, reader):
             # Non-JOIN first message
-            send_message(sock, make_message(MessageType.PLAY_CARD, {"card_id": "c1"}))
+            send_message(sock, make_message(MessageType.ACTION, {"action_type": "play", "payload": {"card_ids": ["c1"]}}))
             err1 = reader.recv_message(sock)
             assert err1["type"] == "ERROR"
             assert err1["payload"]["code"] == "HANDSHAKE_REQUIRED"
@@ -229,10 +229,10 @@ def test_multiple_concurrent_clients_and_message_exchange() -> None:
             server.send_to_connection(
                 conn.conn_id,
                 MessageType.STATE_UPDATE,
-                {"echo_card": msg.payload["card_id"], "player": conn.player_id},
+                {"echo_card": msg.payload["payload"]["card_ids"][0], "player": conn.player_id},
             )
 
-        server.register_handler(MessageType.PLAY_CARD, on_play_card)
+        server.register_handler(MessageType.ACTION, on_play_card)
 
         num_clients = 6
         start_barrier = threading.Barrier(num_clients)
@@ -255,7 +255,7 @@ def test_multiple_concurrent_clients_and_message_exchange() -> None:
                     card_id = f"card-{idx}"
                     send_message(
                         sock,
-                        make_message(MessageType.PLAY_CARD, {"card_id": card_id}),
+                        make_message(MessageType.ACTION, {"action_type": "play", "payload": {"card_ids": [card_id]}}),
                     )
                     state = reader.recv_message(sock)
                     assert state is not None and state["type"] == "STATE_UPDATE"
@@ -339,14 +339,14 @@ def test_handler_override_fallback_and_engine_error_translation() -> None:
         def failing_play(_conn: ClientConnection, _msg: WireMessage) -> None:
             raise OutOfTurnError("It is not your turn.")
 
-        server.register_handler(MessageType.PLAY_CARD, failing_play)
+        server.register_handler(MessageType.ACTION, failing_play)
 
         with raw_tcp_client(server.host, server.port) as (sock, reader):
             send_message(sock, make_message(MessageType.JOIN, {"username": "P1"}))
             assert reader.recv_message(sock)["type"] == "WELCOME"
 
             # EngineError from handler -> ERROR wire response with matching code
-            send_message(sock, make_message(MessageType.PLAY_CARD, {"card_id": "c1"}))
+            send_message(sock, make_message(MessageType.ACTION, {"action_type": "play", "payload": {"card_ids": ["c1"]}}))
             err = reader.recv_message(sock)
             assert err == {
                 "type": "ERROR",
@@ -360,10 +360,10 @@ def test_handler_override_fallback_and_engine_error_translation() -> None:
             send_message(sock, make_message(MessageType.START_GAME, {}))
             assert wait_until(lambda: fallback_msgs == ["START_GAME"])
 
-            # Unregister PLAY_CARD restores fallback handling
-            server.unregister_handler(MessageType.PLAY_CARD)
-            send_message(sock, make_message(MessageType.PLAY_CARD, {"card_id": "c2"}))
-            assert wait_until(lambda: fallback_msgs == ["START_GAME", "PLAY_CARD"])
+            # Unregister ACTION restores fallback handling
+            server.unregister_handler(MessageType.ACTION)
+            send_message(sock, make_message(MessageType.ACTION, {"action_type": "play", "payload": {"card_ids": ["c2"]}}))
+            assert wait_until(lambda: fallback_msgs == ["START_GAME", "ACTION"])
 
 
 def test_unexpected_handler_exception_returns_internal_error_without_crash() -> None:

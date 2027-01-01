@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import EngineResult, GamePhase, GameStateProtocol, PlayCardAction
+from cardy.contracts.engine import EngineResult, GamePhase, GameStateProtocol
 from cardy.contracts.errors import (
     EngineError,
     InvalidActionError,
@@ -469,8 +469,8 @@ def test_rejected_actions_send_unicast_error_only_without_broadcasting_state() -
             _recv_until_type(bob, MessageType.STATE_UPDATE)
             assert len(states_seen) == 1
 
-            # 4. Out-of-turn PLAY_CARD by Bob -> OUT_OF_TURN only to Bob; Alice gets NO ERROR & NO STATE_UPDATE
-            bob.send_play_card("b1")
+            # 4. Out-of-turn ACTION by Bob -> OUT_OF_TURN only to Bob; Alice gets NO ERROR & NO STATE_UPDATE
+            bob.send_action("play", {"card_ids": ["b1"]})
             err_turn = _recv_until_type(bob, MessageType.ERROR)
             assert err_turn.payload["code"] == "OUT_OF_TURN"
             assert _drain_messages(alice) == []
@@ -478,20 +478,20 @@ def test_rejected_actions_send_unicast_error_only_without_broadcasting_state() -
             assert engine.get_state().active_player_id == "player-1"
 
             # 5. Active player Alice plays invalid card -> INVALID_CARD only to Alice; Bob gets NO ERROR & NO STATE_UPDATE
-            alice.send_play_card("not-owned")
+            alice.send_action("play", {"card_ids": ["not-owned"]})
             err_card = _recv_until_type(alice, MessageType.ERROR)
             assert err_card.payload["code"] == "INVALID_CARD"
             assert _drain_messages(bob) == []
             assert len(states_seen) == 1
             assert engine.get_state().active_player_id == "player-1"
 
-            # 6. Unjoined raw TCP client tries PLAY_CARD -> HANDSHAKE_REQUIRED only to raw client
+            # 6. Unjoined raw TCP client tries ACTION -> HANDSHAKE_REQUIRED only to raw client
             raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             raw_sock.settimeout(3.0)
             raw_sock.connect((server.host, server.port))
             try:
                 raw_reader = FrameReader()
-                send_message(raw_sock, make_message(MessageType.PLAY_CARD, {"card_id": "a1"}))
+                send_message(raw_sock, make_message(MessageType.ACTION, {"action_type": "play", "payload": {"card_ids": ["a1"]}}))
                 raw_err = raw_reader.recv_message(raw_sock)
                 assert raw_err is not None and raw_err["type"] == "ERROR"
                 assert raw_err["payload"]["code"] == "HANDSHAKE_REQUIRED"
@@ -502,14 +502,14 @@ def test_rejected_actions_send_unicast_error_only_without_broadcasting_state() -
             assert len(states_seen) == 1
 
             # 7. Alice plays winning card -> GAME_OVER broadcast to both
-            alice.send_play_card("a1")
+            alice.send_action("play", {"card_ids": ["a1"]})
             _recv_until_type(alice, MessageType.GAME_OVER)
             _recv_until_type(bob, MessageType.GAME_OVER)
             assert len(game_overs_seen) == 1
             assert lobby.phase is GamePhase.FINISHED
 
             # 8. Post-GAME_OVER play by Bob -> INVALID_ACTION only to Bob
-            bob.send_play_card("b1")
+            bob.send_action("play", {"card_ids": ["b1"]})
             err_finished = _recv_until_type(bob, MessageType.ERROR)
             assert err_finished.payload["code"] == "INVALID_ACTION"
             assert _drain_messages(alice) == []
@@ -535,19 +535,19 @@ def test_rejected_action_messages_send_unicast_error_only() -> None:
             assert len(states_seen) == 1
 
             # Out-of-turn ACTION play by Bob -> OUT_OF_TURN to Bob only.
-            bob.send_play(["b1"])
+            bob.send_action("play", {"card_ids": ["b1"]})
             err_turn = _recv_until_type(bob, MessageType.ERROR)
             assert err_turn.payload["code"] == "OUT_OF_TURN"
             assert _drain_messages(alice) == []
 
             # Alice passes on an empty table -> INVALID_ACTION to Alice only.
-            alice.send_pass()
+            alice.send_action("pass")
             err_pass = _recv_until_type(alice, MessageType.ERROR)
             assert err_pass.payload["code"] == "INVALID_ACTION"
             assert _drain_messages(bob) == []
 
             # Alice plays a card she does not own -> INVALID_CARD to Alice only.
-            alice.send_play(["a1", "not-owned"])
+            alice.send_action("play", {"card_ids": ["a1", "not-owned"]})
             err_card = _recv_until_type(alice, MessageType.ERROR)
             assert err_card.payload["code"] == "INVALID_CARD"
             assert _drain_messages(bob) == []
@@ -598,8 +598,8 @@ def test_error_responder_unicasts_framing_protocol_and_unexpected_errors_live() 
             assert _drain_messages(bob) == []
 
             # Simulate unexpected RuntimeError inside a command handler -> clean INTERNAL_ERROR to Alice only
-            server.register_handler(MessageType.PLAY_CARD, _crashing_handler)
-            alice.send_play_card("a1")
+            server.register_handler(MessageType.ACTION, _crashing_handler)
+            alice.send_action("play", {"card_ids": ["a1"]})
             err_internal = _recv_until_type(alice, MessageType.ERROR)
             assert err_internal.payload == {
                 "code": "INTERNAL_ERROR",

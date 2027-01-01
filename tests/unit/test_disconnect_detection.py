@@ -393,14 +393,14 @@ def test_multiple_simultaneous_abrupt_drops_fire_disconnect_once_each() -> None:
     with CardyServer(socket_timeout=0.05, on_disconnect=on_disconnect) as server:
         def on_play(conn: ClientConnection, msg: WireMessage) -> None:
             with echo_lock:
-                echoed.append(f"{conn.username}:{msg.payload['card_id']}")
+                echoed.append(f"{conn.username}:{msg.payload['payload']['card_id']}")
             server.send_to_connection(
                 conn.conn_id,
                 MessageType.STATE_UPDATE,
-                {"played": msg.payload["card_id"]},
+                {"played": msg.payload["payload"]["card_id"]},
             )
 
-        server.register_handler(MessageType.PLAY_CARD, on_play)
+        server.register_handler(MessageType.ACTION, on_play)
 
         with (
             raw_tcp_client(server.host, server.port) as (s_keep_1, r_keep_1),
@@ -465,8 +465,8 @@ def test_multiple_simultaneous_abrupt_drops_fire_disconnect_once_each() -> None:
             assert server.is_running is True
 
             # Remaining clients keep working cleanly
-            send_message(s_keep_1, make_message(MessageType.PLAY_CARD, {"card_id": "c1"}))
-            send_message(s_keep_2, make_message(MessageType.PLAY_CARD, {"card_id": "c2"}))
+            send_message(s_keep_1, make_message(MessageType.ACTION, {"action_type": "play", "payload": {"card_id": "c1"}}))
+            send_message(s_keep_2, make_message(MessageType.ACTION, {"action_type": "play", "payload": {"card_id": "c2"}}))
             assert r_keep_1.recv_message(s_keep_1) == {
                 "type": "STATE_UPDATE",
                 "payload": {"played": "c1"},

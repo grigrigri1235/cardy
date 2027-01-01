@@ -351,6 +351,7 @@ class LobbyManager:
                 "players": [player.to_dict() for player in self._players],
                 "min_players": self._config.min_players,
                 "max_players": self._config.max_players,
+                "game_name": self._config.game_name,
             }
 
 

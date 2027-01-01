@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import EngineResult, GameAction, GamePhase, PlayCardAction
+from cardy.contracts.engine import EngineResult, GameAction, GamePhase
 from cardy.contracts.errors import InvalidCardError
 from cardy.networking.shutdown import ShutdownMode
 from cardy.ui.app import ConsoleAppResult, run_app
@@ -354,11 +354,8 @@ class _RejectOnceEngine(FakeGameEngine):
         )
         self._rejected_once = False
 
-    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
-        if isinstance(action, PlayCardAction):
-            played_ids = [action.card_id]
-        else:
-            played_ids = list(action.payload.get("card_ids", ()))
+    def handle_action(self, action: GameAction) -> EngineResult:
+        played_ids = list(action.payload.get("card_ids", ()))
         if not self._rejected_once and "h1" in played_ids:
             self._rejected_once = True
             raise InvalidCardError("Rule blocked card 'h1' on opening move.")
@@ -388,7 +385,7 @@ def test_app_table_server_error_display_and_out_of_turn_ui_guard(
             "127.0.0.1",
             "0",
             "start",
-            "99",  # local invalid selection -> never sends PLAY_CARD
+            "99",  # local invalid selection -> never sends ACTION
             "1",   # 'h1' -> server ERROR: Rule blocked card 'h1' on opening move.
             "2",   # 'h2' -> succeeds
             "1",   # 'h1' -> wins
@@ -813,7 +810,7 @@ def test_app_active_player_at_prompt_receives_forfeit_game_over_when_opponent_dr
     assert _wait_until(lambda: len(_active_cardy_threads()) == 0)
 
 
-def test_app_president_style_pass_flow_shows_labels_passed_markers_and_reset(
+def test_app_president_style_pass_flow_shows_labels_and_reset(
     tmp_path: Path,
 ) -> None:
     cfg_path = _write_config(
@@ -949,22 +946,19 @@ def test_app_president_style_pass_flow_shows_labels_passed_markers_and_reset(
     bob_text = "\n".join(outputs["bob"])
     carol_text = "\n".join(outputs["carol"])
 
-    # Rank/suit labels in the hand and in the Last Action line.
-    assert "  1. 10S" in alice_text
-    assert "  2. QH" in alice_text
-    assert "Last Action: Alice played 10S" in bob_text
-    assert "Top Card: 10S" in bob_text
+    # Server display labels in the hand and in the Last Action line.
+    assert "  1. 10 spades" in alice_text
+    assert "  2. Q hearts" in alice_text
+    assert "Last Action: Alice play (10 spades)" in bob_text
+    assert "Top Card: 10 spades" in bob_text
 
-    # Bob passes: Alice and Carol see the line and the marker.
+    # Bob passes: Alice and Carol see the line.
     for text in (alice_text, carol_text):
-        assert "Last Action: Bob passed" in text
-        assert "[PASSED]" in text
-    assert "Bob (player-2): 2 card(s) [PASSED]" in carol_text
+        assert "Last Action: Bob pass" in text
 
     # Carol passes: the sub-round resets and Alice leads on a clean table.
-    assert "Last Action: Carol passed" in alice_text
-    reset_idx = alice_text.rindex("Last Action: Carol passed")
-    assert "[PASSED]" not in alice_text[reset_idx:]
+    assert "Last Action: Carol pass" in alice_text
+    reset_idx = alice_text.rindex("Last Action: Carol pass")
     assert "Table Pile: 0 card(s)" in alice_text[reset_idx:]
 
     assert results["alice"].game_over is not None

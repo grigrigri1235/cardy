@@ -4,7 +4,7 @@ Every test drives the production path end to end over real localhost TCP:
 
     host_game(config.json, engine_factory=make_engine)   -> server + router + lobby
     join_game(...)                                        -> more clients
-    START_GAME -> PLAY_CARD ... -> GAME_OVER              -> through EngineAdapter
+    START_GAME -> ACTION ... -> GAME_OVER              -> through EngineAdapter
 
 Each test runs twice (see the ``engine_functions`` fixture):
 
@@ -39,6 +39,7 @@ from cardy.networking import CardyClient
 from cardy.networking.shutdown import ShutdownMode
 from cardy.protocol.messages import MessageType, WireMessage
 from cardy.ui.start_screen import StartScreenResult, host_game, join_game
+from tests.doubles.fake_engine import wire_card
 from tests.doubles.fake_engine_functions import FakeEngineFunctions
 
 SAMPLE_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "sample.json"
@@ -227,7 +228,7 @@ def _play_first_card(
     active_id = next(iter(states.values()))["active_player_id"]
     actor = _client_for(clients, active_id)
     card_id = _hand_ids(states[actor])[0]
-    actor.send_play_card(card_id)
+    actor.send_action("play", {"card_ids": [card_id]})
     replies = {
         c: _next(c, MessageType.STATE_UPDATE, MessageType.GAME_OVER) for c in clients
     }
@@ -283,7 +284,7 @@ def test_host_join_start_play_to_win_with_sample_config(host_session: HostFn) ->
     assert actor is hana
     states = {c: msg.payload for c, msg in replies.items()}
     for state in states.values():
-        assert state["table"]["top_card"] == {"card_id": card_id}
+        assert state["table"]["top_card"] == wire_card(card_id)
         assert state["table"]["count"] == 1
         assert state["active_player_id"] == omar.player_id
         assert [p["card_count"] for p in state["players"]] == [4, 5]
@@ -318,11 +319,11 @@ def test_rejected_moves_return_errors_and_do_not_change_the_game(
     states = _start(hana, clients)
     before = session.engine.get_state()
 
-    omar.send_play_card(_hand_ids(states[omar])[0])
+    omar.send_action("play", {"card_ids": [_hand_ids(states[omar])[0]]})
     out_of_turn = _next_error(omar)
     assert out_of_turn["code"] == "OUT_OF_TURN"
 
-    hana.send_play_card(_hand_ids(states[omar])[0])
+    hana.send_action("play", {"card_ids": [_hand_ids(states[omar])[0]]})
     not_your_card = _next_error(hana)
     assert not_your_card["code"] == "INVALID_CARD"
 
@@ -331,7 +332,7 @@ def test_rejected_moves_return_errors_and_do_not_change_the_game(
     # The game still works after the rejected moves.
     actor, card_id, replies = _play_first_card(clients, states)
     assert actor is hana
-    assert replies[omar].payload["table"]["top_card"] == {"card_id": card_id}
+    assert replies[omar].payload["table"]["top_card"] == wire_card(card_id)
     assert replies[omar].payload["active_player_id"] == omar.player_id
 
 
@@ -363,7 +364,7 @@ def test_clean_leave_passes_turn_then_last_player_wins_by_forfeit(
     # The game goes on between the two who stayed.
     actor, card_id, replies = _play_first_card([omar, lior], after_leave)
     assert actor is omar
-    assert replies[lior].payload["table"]["top_card"] == {"card_id": card_id}
+    assert replies[lior].payload["table"]["top_card"] == wire_card(card_id)
     assert replies[lior].payload["active_player_id"] == lior_id
 
     # A second clean leave drops the game below two players: forfeit win.

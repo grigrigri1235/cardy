@@ -120,7 +120,7 @@ Follow the interactive prompts:
 
 ## Playing President
 
-Cardy ships a President ruleset in [`configs/president.json`](configs/president.json). It uses a 52-card deck with 13 cards per player and 2 to 4 players. The rules are in `src/cardy/games/president.py`.
+Cardy ships a President ruleset in [`configs/president.json`](configs/president.json). It uses a 52-card deck with 13 cards per player and 2 to 4 players. The rules are in the `rules` section of that file.
 
 ### Host and join
 
@@ -133,12 +133,12 @@ Cardy ships a President ruleset in [`configs/president.json`](configs/president.
 
 ### Your turn
 
-The table screen shows your hand as numbered cards. Each card is a rank and the first letter of its suit: `10S` is the ten of spades, `QH` the queen of hearts, `4D` the four of diamonds, `6C` the six of clubs.
+The table screen shows your hand as numbered cards. Each card is a rank and its suit symbol: `10♠` is the ten of spades, `Q♥` the queen of hearts. A `2` also shows `[CLEAR]`.
 
 On your turn the prompt accepts:
 
 - a card number, such as `3`;
-- a card label, such as `10S` (upper or lower case). If two cards in your hand share a label, Cardy asks you to use the number instead;
+- a card label, such as `10♠`. If two cards in your hand share a label, Cardy asks you to use the number instead;
 - a card id, such as `card-018`;
 - `pass`;
 - `q` to quit.
@@ -150,21 +150,36 @@ An illegal move prints an error such as `[ERROR:INVALID_ACTION] Cannot pass on a
 ```text
 ==================== TABLE ====================
 Player: Alice (player-1) | Phase: PLAYING
->>> YOUR TURN <<<
-Last Action: Cara passed
-Table Pile: 2 card(s) | Top Card: 7H
+Turn: Cara (player-3) - waiting...
+Last Action: Bob: Play (6♦)
+Table Pile: 2 card(s) | Top Card: 6♦
+Direction: ->
+Round holder: Bob
 Opponents:
-  - Bob (player-2): 1 card(s)
-  - Cara (player-3): 2 card(s) [PASSED]
-Your Hand (1):
-  1. 2S
+  - Bob (player-2): 12 card(s)
+  - Cara (player-3): 13 card(s) [ACTIVE]
+Your Hand (11):
+  1. 5♣
+  2. 8♦
+  3. 5♥
+  4. 2♥ [CLEAR]
+  5. A♠
+  6. J♦
+  7. Q♥
+  8. Q♣
+  9. 8♥
+  10. 8♣
+  11. K♣
 ===============================================
 ```
 
-- `Last Action:` shows the most recent play or pass, for example `Alice played 6D` or `Cara passed`. It reads `(none)` before the first move.
-- `[PASSED]` marks a player who passed and sits out until the table is cleared.
+- `Last Action:` shows the most recent play or pass with any cards played, or `(none)` before the first move.
+- `Direction:` is the order of turns.
+- `Round holder:` is the player who made the last play.
+- A player's tags are shown in capitals and square brackets after their line. President tags a player who passed, and that player sits out until the table is cleared.
 - `[ACTIVE]` marks the player whose turn it is.
 - `Top Card:` is the last card played, or `(empty)` when the table is clear.
+- `Actions:` lists what you can do on your turn.
 
 ### Rules
 
