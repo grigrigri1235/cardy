@@ -157,7 +157,9 @@ def test_post_needs_an_allowed_origin(bridge):
 def test_configs(bridge):
     client = make(bridge, default_bind_port=9, default_join_host="j")
     data = client.get("/api/configs", headers=AUTH).json()
-    assert [c["name"] for c in data["configs"]] == ["president.json", "sample.json"]
+    assert [c["name"] for c in data["configs"]] == [
+        "president.json", "sample.json", "taki.json"
+    ]
     assert set(data["configs"][0]) == {"name", "game_name", "min_players", "max_players"}
     assert data["defaults"] == {
         "bind_host": "127.0.0.1", "bind_port": 9, "join_host": "j"
