@@ -171,6 +171,36 @@ def test_an_old_form_or_a_mistake_is_refused_with_its_path(path, value, reported
     refused(changed(path, value), reported)
 
 
+@pytest.mark.parametrize(
+    "path, value",
+    [
+        (f"{PLAY}.effects[3].steps", "player.id"),
+        (f"{PLAY}.effects[3].steps", "player.username"),
+        (f"{PLAY}.effects[3].steps", "player.tags"),
+        (f"{PLAY}.effects[3].steps", "card.size"),
+        (f"{PLAY}.effects[3].steps", "top_card.card_id"),
+        (f"{PLAY}.effects[0].cards", "player.id"),
+        (f"{PLAY}.effects[2].if", "player.id"),
+        (f"{GUARD}.when", "player.hand_size"),
+        ("rules.triggers.on_player_removed[0].player", "removed_player.hand_size"),
+    ],
+)
+def test_a_player_or_card_field_of_the_wrong_type_is_refused(path, value):
+    refused(changed(path, value), path)
+
+
+@pytest.mark.parametrize(
+    "kind, fits", [("integer", True), ("string", False), ("boolean", False)]
+)
+def test_a_parameter_has_the_type_its_schema_gives(kind, fits):
+    rules = changed(f"{PLAY}.effects[3].steps", "params.n")
+    rules["actions"]["play"]["params_schema"] = {"n": {"type": kind}}
+    if fits:
+        assert validate_rules(config(rules)) is None
+    else:
+        refused(rules, f"{PLAY}.effects[3].steps")
+
+
 def test_kind_can_be_left_out():
     assert validate_rules(config(changed(f"{PLAY}.kind", ...))) is None
     rules = changed(f"{PLAY}.kind", "card_selection")

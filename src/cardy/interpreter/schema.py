@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.errors import InvalidConfigError
@@ -77,7 +77,12 @@ _QUERY_TYPES = {
 }
 _ORDERING_QUERIES = ("order_index", "in_ordering")
 _ATTRIBUTE_QUERIES = ("all_equal", "any_card", "all_cards")
-_PLAYER_ATTRIBUTES = ("id", "username", "tags", "hand_size")
+_PLAYER_ATTRIBUTES = {
+    "id": "string",
+    "username": "string",
+    "tags": "list",
+    "hand_size": "int",
+}
 
 _FITTING = {
     "bool": ("bool",),
@@ -92,6 +97,7 @@ MAX_IF_DEPTH = 32
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PARAMETER_TYPES = {"string": str, "integer": int, "boolean": bool, "option": str}
+_EXPRESSION_TYPES = {str: "string", int: "int", bool: "bool"}
 
 
 def _fault(path: str, message: str) -> InvalidConfigError:
@@ -144,12 +150,12 @@ class _Scope:
 
     place: str
     names: Mapping[str, str]
-    params: frozenset[str] = frozenset()
+    params: Mapping[str, str] = field(default_factory=dict)  # name: type
     if_depth: int = 0
 
 
-def _scope(place: str, params: frozenset[str] = frozenset()) -> _Scope:
-    return _Scope(place, _PLACE_NAMES[place], params)
+def _scope(place: str) -> _Scope:
+    return _Scope(place, _PLACE_NAMES[place])
 
 
 def _children(node: Node) -> tuple[Node, ...]:
@@ -182,6 +188,14 @@ def _result_type(node: Node, scope: _Scope) -> str | None:
             return scope.names[node.name]
         case Call():
             return _QUERY_TYPES.get(node.name)
+        case Attribute(target=Name(name="params"), name=name):
+            return scope.params[name]
+        case Attribute(target=Name(name=owner), name=name):
+            match scope.names[owner]:
+                case "player":
+                    return _PLAYER_ATTRIBUTES[name]
+                case "card":
+                    return "string"
     return None
 
 
@@ -301,7 +315,11 @@ class _Checker:
         params = _object(action.get("params_schema", {}), f"{path}.params_schema")
         for param, described in params.items():
             self._parameter(param, described, f"{path}.params_schema.{param}")
-        scope = _scope("actions", frozenset(params))
+        types = {
+            param: _EXPRESSION_TYPES[_PARAMETER_TYPES[described["type"]]]
+            for param, described in params.items()
+        }
+        scope = replace(_scope("actions"), params=types)
         guards = _array(action.get("validate", []), f"{path}.validate")
         for index, guard in enumerate(guards):
             self._guard(guard, f"{path}.validate[{index}]", scope)
