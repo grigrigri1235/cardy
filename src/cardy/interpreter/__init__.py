@@ -16,6 +16,7 @@ from cardy.interpreter.evaluator import (
 )
 from cardy.interpreter.parser import parse
 from cardy.interpreter.runtime import RuleInterpreter
+from cardy.interpreter.schema import validate_rules
 
 __all__ = [
     "MAX_VALUE_DEPTH",
@@ -30,4 +31,5 @@ __all__ = [
     "evaluate",
     "limited_value",
     "parse",
+    "validate_rules",
 ]

@@ -14,7 +14,7 @@ from cardy.interpreter.primitives import DEFAULT_RULESET, PRIMITIVE_REGISTRY, Tu
 from cardy.interpreter.runtime import MAX_EFFECT_STEPS
 
 CARDS = tuple(Card(f"c{i}", {"v": str(i)}) for i in range(1, 7))
-RULES = {"vars": {"holder": None, "n": 0}, "turn": {"skip_tagged": "out"}, "actions": {}}
+RULES = {"vars": {"holder": None, "n": 0}, "turn": {"skip_tagged": "out"}, "actions": {"go": {"effects": []}}}
 
 
 def setup(rules=RULES, **fields):

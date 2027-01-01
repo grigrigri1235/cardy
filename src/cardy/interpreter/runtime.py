@@ -26,6 +26,7 @@ from cardy.interpreter.primitives import (
     Argument,
     TurnPlan,
 )
+from cardy.interpreter.schema import validate_rules
 
 MAX_EFFECT_STEPS = 128
 
@@ -49,6 +50,8 @@ class RuleInterpreter:
     """Runs the effects of one game's rules."""
 
     def __init__(self, config: GameConfig) -> None:
+        """Raise ``InvalidConfigError`` if the rules of *config* have a fault."""
+        validate_rules(config)
         self.config = config
         self.rules: Mapping[str, object] = (
             DEFAULT_RULESET if config.rules is None else config.rules
