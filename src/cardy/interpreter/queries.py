@@ -165,10 +165,11 @@ def _all_equal(context: EvalContext, items: object, *attribute: object) -> bool:
 def _matches(cards: object, attribute: object, value: object) -> list[bool]:
     name = _string(attribute)
     allowed = value if isinstance(value, (list, tuple)) else (value,)
-    return [
-        any(values_equal(card_value(card, name), item) for item in allowed)
-        for card in _cards(cards)
-    ]
+    # A card value is a string or None. Keeping the type beside the value gives
+    # the same matches as ``values_equal``.
+    wanted = {(type(item), item) for item in allowed if item is None or isinstance(item, str)}
+    values = (card_value(card, name) for card in _cards(cards))
+    return [(type(found), found) in wanted for found in values]
 
 
 def _any_card(context: EvalContext, cards: object, attribute: object, value: object) -> bool:

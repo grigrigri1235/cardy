@@ -27,6 +27,8 @@ from cardy.interpreter.errors import ExpressionEvalError, LimitExceededError
 from cardy.interpreter.queries import QUERY_FUNCTIONS, card_value, values_equal
 
 MAX_EVAL_NODES = 512
+MAX_VALUE_ITEMS = 10_000
+MAX_VALUE_DEPTH = 32
 
 
 @dataclass(frozen=True)
@@ -47,10 +49,42 @@ def evaluate(node: Node, context: EvalContext, *, path: str = "") -> object:
     return _Evaluation(context, path).visit(node)
 
 
-def _as_value(value: object) -> object:
-    if isinstance(value, (list, tuple)):
-        return tuple(_as_value(item) for item in value)
-    return value
+def limited_value(value: object, *, path: str = "", column: int | None = None) -> object:
+    """Return *value* with its lists as tuples, if it is not too big or deep.
+
+    Every element of a list and every value of a mapping is one item, counted
+    in total over all levels. A list or mapping that appears in several places
+    counts again at each one. Cards, players and other objects are one item.
+    Each list or mapping is one level of depth. Mappings are checked but
+    returned as they are.
+
+    Raises ``LimitExceededError``, with *path* and *column*, for more than
+    ``MAX_VALUE_ITEMS`` items or ``MAX_VALUE_DEPTH`` levels. A value that
+    contains itself raises it too.
+    """
+    items = 0
+
+    def walk(value: object, depth: int) -> object:
+        nonlocal items
+        is_list = isinstance(value, (list, tuple))
+        if not is_list and not isinstance(value, Mapping):
+            return value
+        if depth == MAX_VALUE_DEPTH:
+            raise LimitExceededError(
+                f"value nested more than {MAX_VALUE_DEPTH} deep", path=path, column=column
+            )
+        # Counted before the contents are read, so a long list is never copied.
+        items += len(value)
+        if items > MAX_VALUE_ITEMS:
+            raise LimitExceededError(
+                f"value has more than {MAX_VALUE_ITEMS} items", path=path, column=column
+            )
+        result = []
+        for item in value if is_list else value.values():
+            result.append(walk(item, depth + 1))
+        return tuple(result) if is_list else value
+
+    return walk(value, 0)
 
 
 class _Evaluation:
@@ -63,6 +97,9 @@ class _Evaluation:
 
     def _error(self, message: str, node: Node) -> ExpressionEvalError:
         return ExpressionEvalError(message, path=self._path, column=node.column)
+
+    def _limited(self, value: object, node: Node) -> object:
+        return limited_value(value, path=self._path, column=node.column)
 
     def visit(self, node: Node) -> object:
         # One stack frame per level of the tree, so that a chain of
@@ -80,12 +117,12 @@ class _Evaluation:
             case Name():
                 if node.name not in self._context.names:
                     raise self._error(f"unknown name '{node.name}'", node)
-                return _as_value(self._context.names[node.name])
+                return self._limited(self._context.names[node.name], node)
             case ListLiteral():
                 items = []
                 for item in node.items:
                     items.append(self.visit(item))
-                return tuple(items)
+                return self._limited(items, node)
             case Attribute():
                 return self._member(self.visit(node.target), node)
             case Call():
@@ -98,7 +135,7 @@ class _Evaluation:
                 for arg in node.args:
                     args.append(self.visit(arg))
                 try:
-                    return _as_value(function.call(self._context, *args))
+                    return self._limited(function.call(self._context, *args), node)
                 except ExpressionEvalError as error:
                     raise self._error(f"{node.name}: {error}", node) from error
             case Not():
@@ -158,13 +195,20 @@ class _Evaluation:
                 case "username":
                     return target.username
                 case "tags":
-                    return _as_value(target.tags)
+                    return self._limited(target.tags, node)
                 case "hand_size":
                     return len(target.hand)
             raise self._error(f"a player has no '{name}'", node)
         if isinstance(target, Mapping):
-            return _as_value(target.get(name))
+            return self._limited(target.get(name), node)
         raise self._error(f"'.{name}' needs a card, a player or a mapping", node)
 
 
-__all__ = ["MAX_EVAL_NODES", "EvalContext", "evaluate"]
+__all__ = [
+    "MAX_EVAL_NODES",
+    "MAX_VALUE_DEPTH",
+    "MAX_VALUE_ITEMS",
+    "EvalContext",
+    "evaluate",
+    "limited_value",
+]

@@ -7,10 +7,18 @@ from cardy.interpreter.errors import (
     InterpreterError,
     LimitExceededError,
 )
-from cardy.interpreter.evaluator import EvalContext, evaluate
+from cardy.interpreter.evaluator import (
+    MAX_VALUE_DEPTH,
+    MAX_VALUE_ITEMS,
+    EvalContext,
+    evaluate,
+    limited_value,
+)
 from cardy.interpreter.parser import parse
 
 __all__ = [
+    "MAX_VALUE_DEPTH",
+    "MAX_VALUE_ITEMS",
     "EffectError",
     "EvalContext",
     "ExpressionEvalError",
@@ -18,5 +26,6 @@ __all__ = [
     "InterpreterError",
     "LimitExceededError",
     "evaluate",
+    "limited_value",
     "parse",
 ]
