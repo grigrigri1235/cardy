@@ -465,6 +465,9 @@ def test_broadcast_game_over_resolves_winner_username_from_lobby_fallback() -> N
             # Neither player is in the final state, so no STATE_UPDATE comes first.
             for client in (c1, c2):
                 message = client.receive(timeout=3.0)
+                # A second lobby update from the joins may still be queued.
+                while message is not None and message.type is MessageType.LOBBY_UPDATE:
+                    message = client.receive(timeout=3.0)
                 assert message is not None and message.type is MessageType.GAME_OVER
                 assert message.payload == expected
 

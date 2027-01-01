@@ -193,6 +193,9 @@ def test_scripted_game_over_carries_no_state() -> None:
             assert set(player.expect("GAME_OVER")) == {
                 "phase", "reason", "winner_id", "winner_username",
             }
-            assert_hidden(
-                player.raw[seen[i] :], [*SECRETS, "HIDID", "HIDFACE"], f"player-{i + 1}"
-            )
+            who = f"player-{i + 1}"
+            # The last state shows a player their own hand and nobody else's.
+            assert_hidden(player.raw[seen[i] :], hidden_from(i + 1), who)
+            # GAME_OVER itself carries no card at all.
+            game_over = player.raw.splitlines()[-1]
+            assert_hidden(game_over, [*SECRETS, "HIDID", "HIDFACE"], who)
