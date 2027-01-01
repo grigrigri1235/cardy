@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from cardy.contracts.engine import (
-    ACTION_PASS,
-    ACTION_PLAY,
     EngineResult,
     GameAction,
     GameEngineProtocol,
     GamePhase,
     GameStateProtocol,
-    PlayCardAction,
 )
 from cardy.contracts.errors import EngineError, InvalidActionError
 from cardy.networking.broadcaster import StateBroadcaster
@@ -24,6 +22,8 @@ from cardy.networking.lobby import LobbyManager
 from cardy.networking.server import CardyServer, ClientConnection, DisconnectHandler
 from cardy.networking.shutdown import GameOverCoordinator, ShutdownMode
 from cardy.protocol.messages import MessageType, WireMessage
+
+logger = logging.getLogger(__name__)
 
 StateNotifier = Callable[[GameStateProtocol], None]
 ErrorNotifier = Callable[[ClientConnection, str, str], None]
@@ -211,7 +211,6 @@ class GameSessionRouter:
         with self._lock:
             self._server.register_handler(MessageType.JOIN, self._handle_join)
             self._server.register_handler(MessageType.START_GAME, self._handle_start_game)
-            self._server.register_handler(MessageType.PLAY_CARD, self._handle_play_card)
             self._server.register_handler(MessageType.ACTION, self._handle_action)
             self._server.register_handler(MessageType.LEAVE, self._handle_leave)
             self._server.set_on_disconnect(self.handle_disconnect)
@@ -222,7 +221,6 @@ class GameSessionRouter:
         with self._lock:
             self._server.unregister_handler(MessageType.JOIN)
             self._server.unregister_handler(MessageType.START_GAME)
-            self._server.unregister_handler(MessageType.PLAY_CARD)
             self._server.unregister_handler(MessageType.ACTION)
             self._server.unregister_handler(MessageType.LEAVE)
             self._server.set_on_disconnect(None)
@@ -280,28 +278,6 @@ class GameSessionRouter:
         except EngineError as exc:
             self._notify_error(conn, exc.code, str(exc))
 
-    def _handle_play_card(self, conn: ClientConnection, wire_msg: WireMessage) -> None:
-        if not conn.joined or conn.player_id is None:
-            self._notify_error(
-                conn,
-                "HANDSHAKE_REQUIRED",
-                "First message must be JOIN before playing a card.",
-            )
-            return
-
-        raw_card_id = wire_msg.payload.get("card_id")
-        if not isinstance(raw_card_id, str) or not raw_card_id.strip():
-            self._notify_error(
-                conn,
-                "INVALID_ACTION",
-                "PLAY_CARD payload field 'card_id' must be a non-empty string.",
-            )
-            return
-
-        # Never trust any client-supplied player_id; bind to authenticated connection identity.
-        action = PlayCardAction(player_id=conn.player_id, card_id=raw_card_id)
-        self._dispatch_action(conn, action, "play card")
-
     def _handle_action(self, conn: ClientConnection, wire_msg: WireMessage) -> None:
         if not conn.joined or conn.player_id is None:
             self._notify_error(
@@ -313,18 +289,18 @@ class GameSessionRouter:
 
         payload = wire_msg.payload
         action_type = payload.get("action_type")
-        if action_type not in (ACTION_PLAY, ACTION_PASS):
+        if not isinstance(action_type, str) or not action_type.strip():
             self._notify_error(
                 conn,
                 "INVALID_ACTION",
-                "ACTION payload field 'action_type' must be 'play' or 'pass'.",
+                "ACTION payload field 'action_type' must be a non-blank string.",
             )
             return
 
-        raw_inner = payload.get("payload", {})
-        if raw_inner is None:
-            raw_inner = {}
-        if not isinstance(raw_inner, Mapping):
+        inner = payload.get("payload")
+        if inner is None:
+            inner = {}
+        if not isinstance(inner, Mapping):
             self._notify_error(
                 conn,
                 "INVALID_ACTION",
@@ -332,30 +308,18 @@ class GameSessionRouter:
             )
             return
 
-        inner: dict[str, Any] = {}
-        if action_type == ACTION_PLAY:
-            card_ids = raw_inner.get("card_ids")
-            if (
-                not isinstance(card_ids, list)
-                or not card_ids
-                or any(not isinstance(c, str) or not c.strip() for c in card_ids)
-                or len(set(card_ids)) != len(card_ids)
-            ):
-                self._notify_error(
-                    conn,
-                    "INVALID_ACTION",
-                    "ACTION play requires 'card_ids': a non-empty list of unique, "
-                    "non-empty strings.",
-                )
-                return
-            inner = {"card_ids": list(card_ids)}
-
         # Never trust any client-supplied player_id; bind to authenticated connection identity.
-        action = GameAction(player_id=conn.player_id, action_type=action_type, payload=inner)
-        self._dispatch_action(conn, action, "act")
+        try:
+            action = GameAction(
+                player_id=conn.player_id, action_type=action_type, payload=inner
+            )
+        except RecursionError:
+            self._notify_error(conn, "INVALID_ACTION", "ACTION payload is nested too deeply.")
+            return
+        self._dispatch_action(conn, action)
 
     def _dispatch_action(
-        self, conn: ClientConnection, action: PlayCardAction | GameAction, verb: str
+        self, conn: ClientConnection, action: GameAction
     ) -> None:
         """Check the phase, run *action* on the engine and fan out state or game over."""
         game_over_result: EngineResult | None = None
@@ -363,10 +327,15 @@ class GameSessionRouter:
             with self._lock:
                 if self._lobby.phase != GamePhase.PLAYING:
                     raise InvalidActionError(
-                        f"Cannot {verb} while game is in phase {self._lobby.phase.value}."
+                        f"Cannot act while game is in phase {self._lobby.phase.value}."
                     )
 
-                result = self._engine.handle_action(action)
+                try:
+                    result = self._engine.handle_action(action)
+                except (TypeError, ValueError, KeyError, RecursionError) as exc:
+                    # The payload is forwarded unchecked, so an engine may choke on it.
+                    logger.warning("Engine failed on a client action.", exc_info=True)
+                    raise InvalidActionError("The action could not be processed.") from exc
                 if result.game_over or result.state.phase == GamePhase.FINISHED:
                     self._lobby.set_phase(GamePhase.FINISHED)
                     game_over_result = result

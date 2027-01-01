@@ -26,7 +26,7 @@ from cardy.ui.lobby_screen import (
     render_lobby_screen,
     run_lobby_screen,
 )
-from tests.doubles.fake_engine import FakeGameEngine
+from tests.doubles.fake_engine import FakeGameEngine, wire_card
 
 
 def _sample_lobby_payload(
@@ -586,7 +586,7 @@ def test_real_tcp_multi_client_lobby_error_retry_and_game_transition() -> None:
         assert host_result.initial_state is not None
         assert host_result.initial_state["phase"] == "PLAYING"
         assert host_result.initial_state["you"]["player_id"] == host_client.player_id
-        assert host_result.initial_state["you"]["hand"] == [{"card_id": "ace-spades"}]
+        assert host_result.initial_state["you"]["hand"] == [wire_card("ace-spades")]
         assert host_result.latest_lobby is not None
         assert len(host_result.latest_lobby["players"]) == 2
 
@@ -596,7 +596,7 @@ def test_real_tcp_multi_client_lobby_error_retry_and_game_transition() -> None:
         assert guest_result.initial_state is not None
         assert guest_result.initial_state["phase"] == "PLAYING"
         assert guest_result.initial_state["you"]["player_id"] == guest_client.player_id
-        assert guest_result.initial_state["you"]["hand"] == [{"card_id": "king-hearts"}]
+        assert guest_result.initial_state["you"]["hand"] == [wire_card("king-hearts")]
 
         # Host saw NOT_ENOUGH_PLAYERS error, then refreshed lobby with Bob, and Start Game option
         assert any("[ERROR:NOT_ENOUGH_PLAYERS]" in line for line in host_outputs)

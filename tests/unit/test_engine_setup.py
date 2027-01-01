@@ -255,3 +255,31 @@ def test_start_game_deals_attribute_cards_and_keeps_them_all() -> None:
     everything = dealt + list(started.deck.cards)
     assert sorted(c.card_id for c in everything) == sorted(c.card_id for c in state.deck.cards)
     assert hash(started) == hash(started)
+
+
+_ONE_ACTION = {"actions": {"wait": {"effects": []}}}
+
+
+def test_start_game_sets_variables_to_their_start_values() -> None:
+    rules = {"vars": {"active": None, "count": 2}, **_ONE_ACTION}
+    config = _cfg(rules=rules)
+    state = start_game(create_game(config), [("p1", "Ann"), ("p2", "Ben")])
+    assert dict(state.vars) == {"active": None, "count": 2}
+    assert state.turn_direction == 1
+    assert state.turn_number == 0
+    assert state.pending_choice is None
+    assert all(p.tags == () for p in state.players)
+
+
+@pytest.mark.parametrize("overrides", [{}, {"rules": _ONE_ACTION}])
+def test_start_game_without_variables_has_none(overrides: dict[str, object]) -> None:
+    state = start_game(create_game(_cfg(**overrides)), [("p1", "Ann"), ("p2", "Ben")])
+    assert dict(state.vars) == {}
+
+
+def test_variables_never_reach_a_player_payload() -> None:
+    config = _cfg(rules={"vars": {"secret_var": "secret-value"}, **_ONE_ACTION})
+    state = start_game(create_game(config), [("p1", "Ann"), ("p2", "Ben")])
+    payload = json.dumps(serialize_state_for_player(state, "p1"))
+    assert "secret_var" not in payload
+    assert "secret-value" not in payload

@@ -29,19 +29,20 @@ from collections.abc import Sequence
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
-    ACTION_PLAY,
     EngineResult,
     GameAction,
     GamePhase,
-    PlayCardAction,
 )
-from cardy.contracts.errors import InvalidActionError, PlayerNotFoundError
+from cardy.contracts.errors import (
+    InvalidActionError,
+    PlayerNotFoundError,
+)
 
 # Import the modules, not the functions, so the functions are looked up at
 # call time (tests replace them, and the stubs get replaced by real code).
 from cardy.engine import rules, setup
-from cardy.engine.hooks import load_hooks
 from cardy.engine.model import GameState
+from cardy.interpreter.runtime import RuleInterpreter
 
 REASON_PLAYER_DISCONNECTED = "player_disconnected"
 
@@ -62,8 +63,8 @@ class EngineAdapter:
                 f"config must be a GameConfig, got {type(config).__name__}."
             )
         self._config = config
-        self._hooks = load_hooks(config)
-        self._has_hooks = bool(config.hooks)
+        self._interpreter = RuleInterpreter(config)
+        self._rng = random.Random(config.shuffle_seed)
         self._started = False
         self._state = GameState(config=config, phase=GamePhase.LOBBY)
 
@@ -77,33 +78,27 @@ class EngineAdapter:
         without one (``None``) every start is shuffled differently.
         """
         rng = random.Random(self._config.shuffle_seed)
-        new_state = setup.start_game(setup.create_game(self._config), players, rng)
+        new_state = setup.start_game(
+            setup.create_game(self._config), players, rng, self._interpreter
+        )
         self._state = new_state
+        self._rng = rng
         self._started = True
         return new_state
 
-    def handle_action(self, action: PlayCardAction | GameAction) -> EngineResult:
+    def handle_action(self, action: GameAction) -> EngineResult:
         """Run *action* for ``action.player_id`` and report the outcome.
 
-        Accepts a ``PlayCardAction`` or a ``GameAction`` (``play`` with
-        ``card_ids``, or ``pass``). A ``PlayCardAction`` counts as a play of
-        one card. Without custom hooks, a play of exactly one card runs
-        ``rules.play_card`` (Sprint 1 path). Everything else goes to
-        ``rules.handle_action``, where the default hooks reject a pass, a
-        multi-card play and unknown types with ``InvalidActionError``. With
-        custom hooks every action goes to ``rules.handle_action``.
+        Everything goes to ``rules.handle_action``, with the interpreter of this game.
         """
         if not self._started:
             raise InvalidActionError(
                 f"Cannot play card while game is in phase {self._state.phase.value}."
             )
-        game_action = _as_game_action(action)
         previous = self._state
-        card_id = None if self._has_hooks else _single_card_id(game_action)
-        if card_id is not None:
-            new_state = rules.play_card(previous, game_action.player_id, card_id)
-        else:
-            new_state = rules.handle_action(previous, game_action, self._hooks)
+        new_state = rules.handle_action(
+            previous, action, self._interpreter, self._rng
+        )
         self._state = new_state
         return _to_result(previous, new_state, reason_if_not_ended=None)
 
@@ -112,10 +107,9 @@ class EngineAdapter:
         if not self._started:
             raise PlayerNotFoundError(f"Unknown player_id '{player_id}'.")
         previous = self._state
-        if self._has_hooks:
-            new_state = rules.remove_player_with_hooks(previous, player_id, self._hooks)
-        else:
-            new_state = rules.remove_player(previous, player_id)
+        new_state = rules.remove_player(
+            previous, player_id, self._interpreter, self._rng
+        )
         self._state = new_state
         return _to_result(
             previous, new_state, reason_if_not_ended=REASON_PLAYER_DISCONNECTED
@@ -124,24 +118,6 @@ class EngineAdapter:
     def get_state(self) -> GameState:
         """Return the current state (an empty ``LOBBY`` state before the first start)."""
         return self._state
-
-
-def _as_game_action(action: PlayCardAction | GameAction) -> GameAction:
-    """Convert a ``PlayCardAction`` to the equivalent one-card ``GameAction``."""
-    if isinstance(action, GameAction):
-        return action
-    return GameAction(action.player_id, ACTION_PLAY, {"card_ids": [action.card_id]})
-
-
-def _single_card_id(action: GameAction) -> str | None:
-    """Return the card id of a one-card play, or ``None`` for any other action."""
-    if action.action_type != ACTION_PLAY:
-        return None
-    card_ids = action.payload.get("card_ids")
-    if not isinstance(card_ids, tuple) or len(card_ids) != 1:
-        return None
-    card_id = card_ids[0]
-    return card_id if isinstance(card_id, str) and card_id else None
 
 
 def _to_result(

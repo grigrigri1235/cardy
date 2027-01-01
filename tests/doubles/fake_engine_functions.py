@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import GamePhase
+from cardy.contracts.engine import GameAction, GamePhase
 from cardy.contracts.errors import (
     InvalidActionError,
     InvalidCardError,
@@ -49,6 +49,7 @@ class FakeEngineFunctions:
         state: GameState,
         players: Sequence[tuple[str, str]],
         rng: random.Random | None = None,
+        interpreter: Any = None,
     ) -> GameState:
         self.calls.append(("start_game", state, tuple(players)))
         self.rngs.append(rng)
@@ -71,8 +72,18 @@ class FakeEngineFunctions:
             active_player_id=seated[0].player_id,
         )
 
-    def play_card(self, state: GameState, player_id: str, card_id: str) -> GameState:
-        self.calls.append(("play_card", state, player_id, card_id))
+    def handle_action(
+        self,
+        state: GameState,
+        action: GameAction,
+        interpreter: Any = None,
+        rng: random.Random | None = None,
+    ) -> GameState:
+        card_ids = action.payload.get("card_ids", ())
+        if action.action_type != "play" or len(card_ids) != 1:
+            raise InvalidActionError("Only one-card plays.")
+        player_id, card_id = action.player_id, card_ids[0]
+        self.calls.append(("handle_action", state, player_id, card_id))
         if state.phase is not GamePhase.PLAYING:
             raise InvalidActionError("Not playing.")
         ids = [p.player_id for p in state.players]
@@ -102,7 +113,13 @@ class FakeEngineFunctions:
             )
         return replace(moved, active_player_id=ids[(idx + 1) % len(ids)])
 
-    def remove_player(self, state: GameState, player_id: str) -> GameState:
+    def remove_player(
+        self,
+        state: GameState,
+        player_id: str,
+        interpreter: Any = None,
+        rng: random.Random | None = None,
+    ) -> GameState:
         self.calls.append(("remove_player", state, player_id))
         ids = [p.player_id for p in state.players]
         if player_id not in ids:
@@ -128,7 +145,7 @@ class FakeEngineFunctions:
         """Patch these fakes over the real setup/rules module functions."""
         monkeypatch.setattr(setup, "create_game", self.create_game)
         monkeypatch.setattr(setup, "start_game", self.start_game)
-        monkeypatch.setattr(rules, "play_card", self.play_card)
+        monkeypatch.setattr(rules, "handle_action", self.handle_action)
         monkeypatch.setattr(rules, "remove_player", self.remove_player)
 
 
