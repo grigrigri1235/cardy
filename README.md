@@ -120,7 +120,7 @@ Follow the interactive prompts:
 
 ## Playing President
 
-Cardy ships a President ruleset in [`configs/president.json`](configs/president.json). It uses a 52-card deck with 13 cards per player and 2 to 4 players. The rules are in `src/cardy/games/president.py`.
+Cardy ships a President ruleset in [`configs/president.json`](configs/president.json). It uses a 52-card deck with 13 cards per player and 2 to 4 players. The rules are in the `rules` section of that file.
 
 ### Host and join
 

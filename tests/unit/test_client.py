@@ -632,7 +632,7 @@ def test_send_action_play_and_pass_helpers_build_wire_payloads() -> None:
             if msg is None:
                 break
             received_on_server.append(msg)
-            if len(received_on_server) >= 3:
+            if len(received_on_server) >= 5:
                 break
         done.set()
 
@@ -652,13 +652,20 @@ def test_send_action_play_and_pass_helpers_build_wire_payloads() -> None:
         client.send_play(["a1", "a2"])
         client.send_pass()
         client.send_action("pass")
+        client.send_action("foo", {"x": [1, {"y": 2}]})
+        client.send_play_card("c-1")
 
         assert done.wait(timeout=2.0)
-        assert [m["type"] for m in received_on_server] == ["ACTION"] * 3
+        assert [m["type"] for m in received_on_server] == ["ACTION"] * 4 + ["PLAY_CARD"]
         assert received_on_server[0]["payload"] == {
             "action_type": "play",
             "payload": {"card_ids": ["a1", "a2"]},
         }
         assert received_on_server[1]["payload"] == {"action_type": "pass", "payload": {}}
         assert received_on_server[2]["payload"] == {"action_type": "pass", "payload": {}}
+        assert received_on_server[3] == {
+            "type": "ACTION",
+            "payload": {"action_type": "foo", "payload": {"x": [1, {"y": 2}]}},
+        }
+        assert received_on_server[4]["payload"] == {"card_id": "c-1"}
         client.close()

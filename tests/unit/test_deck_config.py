@@ -40,9 +40,9 @@ def test_blank_config_has_no_deck_or_hooks() -> None:
 
 def test_hooks_accepted_and_read_only() -> None:
     cfg = GameConfig.from_dict(
-        _base(hooks={"validate_action": "cardy.games.president:validate_action"})
+        _base(hooks={"validate_action": "pkg.rules:validate_action"})
     )
-    assert cfg.hooks == {"validate_action": "cardy.games.president:validate_action"}
+    assert cfg.hooks == {"validate_action": "pkg.rules:validate_action"}
     assert isinstance(cfg.hooks, MappingProxyType)
     with pytest.raises(TypeError):
         cfg.hooks["check_end"] = "a:b"  # type: ignore[index]
@@ -119,10 +119,69 @@ def test_bad_deck_rejected(deck: Any, match: str) -> None:
         GameConfig.from_dict(_base(deck=deck))
 
 
-def test_deck_cards_must_share_the_same_keys() -> None:
-    deck = [{"rank": "3", "suit": "hearts"}, {"rank": "4"}]
-    with pytest.raises(InvalidConfigError, match="same attribute names"):
-        GameConfig.from_dict(_base(deck=deck, deck_size=2, initial_hand_size=1, max_players=2))
+def test_deck_cards_may_have_different_attribute_names() -> None:
+    deck = [{"rank": "3", "suit": "hearts"}, {"value": "wild"}]
+    cfg = GameConfig.from_dict(_base(deck=deck, deck_size=2, initial_hand_size=1, max_players=2))
+    assert cfg.to_dict()["deck"] == deck
+
+
+def _groups_config(groups: Any, deck_size: int = 12) -> GameConfig:
+    return GameConfig.from_dict(
+        _base(deck={"groups": groups}, deck_size=deck_size, initial_hand_size=1, max_players=2)
+    )
+
+
+def test_deck_groups_expand_in_order() -> None:
+    cfg = _groups_config(
+        [
+            {"for_each": {"a": ["1", "2"], "b": ["x", "y"]}, "copies": 2},
+            {"attributes": {"b": "w"}, "copies": 4},
+        ]
+    )
+    expected = [
+        {"a": a, "b": b}
+        for a, b in ["1x", "1x", "1y", "1y", "2x", "2x", "2y", "2y"]
+    ] + [{"b": "w"}] * 4
+    assert cfg.to_dict()["deck"] == expected
+    assert [dict(card) for card in cfg.deck or ()] == expected
+    assert GameConfig.from_dict(cfg.to_dict()) == cfg
+
+
+def test_deck_group_combines_attributes_with_for_each_and_defaults_to_one_copy() -> None:
+    cfg = _groups_config([{"attributes": {"k": "z"}, "for_each": {"a": ["1", "2"]}}], 2)
+    assert cfg.to_dict()["deck"] == [{"k": "z", "a": "1"}, {"k": "z", "a": "2"}]
+
+
+@pytest.mark.parametrize(
+    "deck, match",
+    [
+        ({"groups": [], "x": 1}, "must be a list"),
+        ({"groups": []}, "non-empty list"),
+        ({"groups": {}}, "non-empty list"),
+        ({"groups": ["a"]}, r"groups\[0\] must be an object"),
+        ({"groups": [{"attributes": {"a": "1"}, "count": 2}]}, "unknown key"),
+        ({"groups": [{"copies": 2}]}, "'attributes' or 'for_each'"),
+        ({"groups": [{"attributes": {}}]}, "non-empty object"),
+        ({"groups": [{"attributes": None}]}, "non-empty object"),
+        ({"groups": [{"for_each": []}]}, "non-empty object"),
+        ({"groups": [{"attributes": {"": "1"}}]}, "invalid attribute name"),
+        ({"groups": [{"attributes": {"a": 1}}]}, "non-empty string"),
+        ({"groups": [{"for_each": {"a": "12"}}]}, "non-empty list"),
+        ({"groups": [{"for_each": {"a": []}}]}, "non-empty list"),
+        ({"groups": [{"for_each": {"a": ["1", " "]}}]}, "non-empty string"),
+        ({"groups": [{"for_each": {"a": ["1", "1"]}}]}, "repeats"),
+        ({"groups": [{"attributes": {"a": "1"}, "for_each": {"a": ["2"]}}]}, "both"),
+        ({"groups": [{"attributes": {"card_id": "1"}}]}, "must not define 'card_id'"),
+        ({"groups": [{"for_each": {"card_id": ["1"]}}]}, "must not define 'card_id'"),
+        ({"groups": [{"attributes": {"a": "1"}, "copies": 0}]}, "copies"),
+        ({"groups": [{"attributes": {"a": "1"}, "copies": True}]}, "copies"),
+        ({"groups": [{"attributes": {"a": "1"}, "copies": "2"}]}, "copies"),
+        ({"groups": [{"attributes": {"a": "1"}, "copies": 10**12}]}, "must equal the number"),
+    ],
+)
+def test_bad_deck_groups_rejected(deck: Any, match: str) -> None:
+    with pytest.raises(InvalidConfigError, match=match):
+        GameConfig.from_dict(_base(deck=deck))
 
 
 def test_deck_size_must_equal_deck_length() -> None:
@@ -157,12 +216,12 @@ def test_round_trip_with_deck_and_hooks() -> None:
         deck=_full_deck(),
         deck_size=52,
         initial_hand_size=13,
-        hooks={"validate_action": "cardy.games.president:validate_action"},
+        hooks={"validate_action": "pkg.rules:validate_action"},
     )
     cfg = GameConfig.from_dict(data)
     out = cfg.to_dict()
     assert out["deck"] == _full_deck()
-    assert out["hooks"] == {"validate_action": "cardy.games.president:validate_action"}
+    assert out["hooks"] == {"validate_action": "pkg.rules:validate_action"}
     assert type(out["deck"][0]) is dict
     assert type(out["hooks"]) is dict
     assert GameConfig.from_dict(out) == cfg

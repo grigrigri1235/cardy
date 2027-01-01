@@ -316,6 +316,7 @@ class CardyClient:
         """Send a ``START_GAME`` command to the server."""
         self.send(MessageType.START_GAME, {})
 
+    # DEPRECATED — remove in S3-G1
     def send_play_card(self, card_id: str) -> None:
         """Send a ``PLAY_CARD`` command for *card_id* to the server."""
         if not isinstance(card_id, str) or not card_id.strip():
@@ -335,6 +336,7 @@ class CardyClient:
             {"action_type": action_type, "payload": dict(payload)},
         )
 
+    # DEPRECATED — remove in S3-G1
     def send_play(self, card_ids: Sequence[str]) -> None:
         """Send an ``ACTION`` play command for one or more *card_ids*."""
         if isinstance(card_ids, (str, bytes)) or not isinstance(card_ids, Sequence):
@@ -349,6 +351,7 @@ class CardyClient:
             raise ClientValidationError("card_ids must not contain duplicates.")
         self.send_action(ACTION_PLAY, {"card_ids": ids})
 
+    # DEPRECATED — remove in S3-G1
     def send_pass(self) -> None:
         """Send an ``ACTION`` pass command."""
         self.send_action(ACTION_PASS, {})

@@ -8,6 +8,7 @@ time.
 
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import replace
 from typing import Any
@@ -27,6 +28,7 @@ from cardy.contracts.engine import (
 )
 from cardy.contracts.errors import (
     InvalidActionError,
+    InvalidConfigError,
     InvalidCardError,
     OutOfTurnError,
     PlayerNotFoundError,
@@ -34,6 +36,8 @@ from cardy.contracts.errors import (
 from cardy.engine import rules, setup
 from cardy.engine.adapter import EngineAdapter, make_engine
 from cardy.engine.model import Card, GameState
+from cardy.interpreter.runtime import EffectRun, RuleInterpreter
+from cardy.ui.start_screen import run_start_screen
 from tests.doubles.fake_engine_functions import FakeEngineFunctions
 
 ROUND_ONE = [("player-5", "Alice"), ("player-9", "Bob"), ("player-12", "Cara")]
@@ -69,7 +73,7 @@ def exploding_engine_functions(monkeypatch: pytest.MonkeyPatch) -> None:
     for module, name in (
         (setup, "create_game"),
         (setup, "start_game"),
-        (rules, "play_card"),
+        (rules, "handle_action"),
         (rules, "next_turn"),
         (rules, "check_end"),
         (rules, "remove_player"),
@@ -268,7 +272,7 @@ def test_failed_start_keeps_previous_state(fakes: FakeEngineFunctions) -> None:
 # --- handle_action -----------------------------------------------------------
 
 
-def test_game_action_play_with_one_card_calls_play_card(
+def test_game_action_play_with_one_card_calls_handle_action(
     fakes: FakeEngineFunctions,
 ) -> None:
     engine = make_engine(_config())
@@ -279,7 +283,7 @@ def test_game_action_play_with_one_card_calls_play_card(
         GameAction(player_id, ACTION_PLAY, {"card_ids": [card_id]})
     )
 
-    assert fakes.calls[-1] == ("play_card", started, player_id, card_id)
+    assert fakes.calls[-1] == ("handle_action", started, player_id, card_id)
     assert engine.get_state() is result.state
 
 
@@ -305,7 +309,7 @@ def test_game_action_unsupported_raises_invalid_action_and_keeps_state(
     assert len(fakes.calls) == calls_before
 
 
-def test_handle_action_passes_action_to_play_card_and_stores_new_state(
+def test_handle_action_passes_action_to_handle_action_and_stores_new_state(
     fakes: FakeEngineFunctions,
 ) -> None:
     engine = make_engine(_config())
@@ -314,7 +318,7 @@ def test_handle_action_passes_action_to_play_card_and_stores_new_state(
 
     result = engine.handle_action(PlayCardAction(player_id, card_id))
 
-    assert fakes.calls[-1] == ("play_card", started, player_id, card_id)
+    assert fakes.calls[-1] == ("handle_action", started, player_id, card_id)
     assert isinstance(result, EngineResult)
     assert result.game_over is False
     assert result.winner_id is None
@@ -348,12 +352,12 @@ def test_handle_action_reports_draw_with_end_reason_and_no_winner(
     engine = make_engine(_config(max_turns=1))
     started = engine.start_game(ROUND_ONE)
 
-    def _draw(state: GameState, _player_id: str, _card_id: str) -> GameState:
+    def _draw(state: GameState, *_args: Any) -> GameState:
         return replace(
             state, phase=GamePhase.FINISHED, end_reason="max_turns", active_player_id=None
         )
 
-    monkeypatch.setattr(rules, "play_card", _draw)
+    monkeypatch.setattr(rules, "handle_action", _draw)
     result = engine.handle_action(PlayCardAction(*_active_card(started)))
 
     assert result.game_over is True
@@ -459,8 +463,102 @@ def test_remove_unknown_player_after_start_raises_and_keeps_state(
 # --- CLI factory spec ----------------------------------------------------------
 
 
+def test_remove_player_draws_from_the_rng_of_this_game(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule_set = {
+        "actions": {"wait": {"effects": []}},
+        "triggers": {"on_player_removed": [{"do": "advance_turn"}]},
+    }
+    seen: list[object] = []
+    real_run = RuleInterpreter.run
+
+    def _run(self: RuleInterpreter, *args: Any, **kwargs: Any) -> EffectRun:
+        seen.append(kwargs["rng"].getstate())
+        result = real_run(self, *args, **kwargs)
+        result.rng.random()
+        return result
+
+    monkeypatch.setattr(RuleInterpreter, "run", _run)
+
+    def _two_removals() -> list[object]:
+        engine = make_engine(_config(rules=rule_set, shuffle_seed=7))
+        engine.start_game([*ROUND_ONE, *ROUND_TWO[:1]])
+        seen.clear()
+        engine.remove_player("player-5")
+        engine.remove_player("player-9")
+        return list(seen)
+
+    first, second = _two_removals(), _two_removals()
+
+    assert first == second
+    assert len(first) == 2 and first[0] != first[1]
+
+
 def test_engine_factory_spec_resolves_to_make_engine() -> None:
     from cardy.__main__ import _load_engine_factory
 
     factory = _load_engine_factory("cardy.engine.adapter:make_engine")
     assert factory is make_engine
+
+
+# --- hooks are no longer supported (#135) ---------------------------------------
+
+
+@pytest.mark.parametrize("rule_set", [None, {"actions": {"wait": {"effects": []}}}])
+def test_a_config_with_hooks_is_rejected(rule_set: dict | None) -> None:
+    config = _config(hooks={"check_end": "os.path:join"}, rules=rule_set)
+    with pytest.raises(InvalidConfigError, match="check_end"):
+        EngineAdapter(config)
+
+
+def test_empty_hooks_are_accepted() -> None:
+    assert make_engine(_config(hooks={})).get_state().phase is GamePhase.LOBBY
+
+
+def test_config_without_rules_plays_like_sprint_one() -> None:
+    engine = EngineAdapter(_config(initial_hand_size=3, shuffle_seed=1))
+    engine.start_game(ROUND_ONE[:2])
+    engine.handle_action(PlayCardAction(*_active_card(engine.get_state())))
+    active = engine.get_state().active_player_id
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(GameAction(active, "pass", {}))
+    with pytest.raises(InvalidActionError):
+        engine.handle_action(
+            GameAction(active, "play", {"card_ids": _hands(engine.get_state())[active][:2]})
+        )
+
+
+def test_hosting_with_hooks_prints_error_not_traceback(tmp_path) -> None:
+    cfg = tmp_path / "bad_hooks.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "game_name": "bad",
+                "deck_size": 12,
+                "initial_hand_size": 3,
+                "min_players": 2,
+                "max_players": 4,
+                "end_condition": "empty_hand",
+                "max_turns": None,
+                "shuffle_seed": None,
+                "hooks": {"check_end": "no_such_module_xyz:f"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    answers = iter(["1", str(cfg), "Alice", "127.0.0.1", "0", "back", "3"])
+    outputs: list[str] = []
+
+    def input_fn(prompt: str = "") -> str:
+        outputs.append(prompt)
+        return next(answers)
+
+    result = run_start_screen(
+        engine_factory=make_engine, input_fn=input_fn, output_fn=outputs.append
+    )
+
+    assert result is None
+    assert any(
+        "Error starting host session" in line and "check_end" in line for line in outputs
+    )
