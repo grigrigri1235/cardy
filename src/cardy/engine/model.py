@@ -190,6 +190,9 @@ class GameState:
       from the hash. Change it with ``with_custom_state``.
     - ``last_action``: the most recent accepted action as a ``LastAction``, or
       ``None`` before the first one.
+    - ``vars``: read-only mapping of the rule variables. It may hold secrets,
+      so it is never sent to clients. Excluded from the hash.
+    - ``turn_direction``: ``1`` or ``-1``, the direction of play.
     - ``public_state``: read-only public view (see ``GameStateProtocol``).
     - ``available_actions``: what the holder may do now.
     - ``pending_choice``: the open ``PendingChoice``, or ``None``.
@@ -215,6 +218,10 @@ class GameState:
     )
     available_actions: tuple[AvailableAction, ...] = ()
     pending_choice: PendingChoice | None = None
+    vars: Mapping[str, Any] = field(
+        default_factory=lambda: freeze_custom_state({}), hash=False
+    )
+    turn_direction: int = 1
 
     @property
     def card_display(self) -> Mapping[str, Any] | None:
@@ -230,6 +237,7 @@ class GameState:
         values = {f.name: getattr(self, f.name) for f in fields(self)}
         values["custom_state"] = thaw(self.custom_state)
         values["public_state"] = thaw(self.public_state)
+        values["vars"] = thaw(self.vars)
         return (_rebuild_game_state, (values,))
 
     def __post_init__(self) -> None:
@@ -237,6 +245,7 @@ class GameState:
         _coerce_to_tuple(self, "available_actions")
         object.__setattr__(self, "custom_state", freeze_custom_state(self.custom_state))
         object.__setattr__(self, "public_state", freeze_custom_state(self.public_state))
+        object.__setattr__(self, "vars", freeze_custom_state(self.vars))
 
 
 def with_custom_state(state: GameState, updates: Mapping[str, Any]) -> GameState:
@@ -344,6 +353,11 @@ def make_state(
     end_reason: str | None = None,
     custom_state: Mapping[str, Any] | None = None,
     last_action: LastAction | None = None,
+    vars: Mapping[str, Any] | None = None,
+    turn_direction: int = 1,
+    pending_choice: PendingChoice | None = None,
+    available_actions: Sequence[AvailableAction] = (),
+    public_state: Mapping[str, Any] | None = None,
     deck_size: int = 12,
     initial_hand_size: int = 2,
     min_players: int = 2,
@@ -366,6 +380,9 @@ def make_state(
       and ``None`` otherwise. Pass ``None`` explicitly to force ``None``.
     - ``custom_state`` / ``last_action``: passed to the state as given
       (``custom_state`` defaults to an empty read-only mapping).
+    - ``vars``, ``turn_direction``, ``pending_choice``, ``available_actions``
+      and ``public_state``: passed as given, with the ``GameState`` defaults.
+      Nothing is computed from the other arguments.
     """
     cfg = (
         config
@@ -406,6 +423,11 @@ def make_state(
         end_reason=end_reason,
         custom_state={} if custom_state is None else custom_state,
         last_action=last_action,
+        vars={} if vars is None else vars,
+        turn_direction=turn_direction,
+        pending_choice=pending_choice,
+        available_actions=available_actions,
+        public_state=_default_public_state() if public_state is None else public_state,
     )
 
 

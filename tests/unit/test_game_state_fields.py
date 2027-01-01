@@ -8,7 +8,14 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from cardy.contracts import CUSTOM_STATE_PASSED_PLAYERS, GameStateProtocol, LastAction
+from cardy.contracts import (
+    CUSTOM_STATE_PASSED_PLAYERS,
+    AvailableAction,
+    ChoiceOption,
+    GameStateProtocol,
+    LastAction,
+    PendingChoice,
+)
 from cardy.engine.model import (
     Card,
     GameState,
@@ -123,3 +130,44 @@ def test_game_state_without_custom_state_round_trips() -> None:
     clone = pickle.loads(pickle.dumps(state))
     assert clone == state
     assert dict(clone.custom_state) == {}
+
+
+def test_vars_and_turn_direction_defaults() -> None:
+    state = make_state()
+    assert dict(state.vars) == {}
+    assert state.turn_direction == 1
+
+
+def test_vars_are_a_read_only_copy() -> None:
+    source = {"active": "a", "count": 1}
+    state = make_state(vars=source, turn_direction=-1)
+    source["count"] = 2
+    assert dict(state.vars) == {"active": "a", "count": 1}
+    assert state.turn_direction == -1
+    with pytest.raises(TypeError):
+        state.vars["count"] = 3  # type: ignore[index]
+    assert hash(state) == hash(make_state(turn_direction=-1))
+
+
+def test_make_state_passes_public_view_and_choice_fields() -> None:
+    choice = PendingChoice("pick", "player-1", "Pick one", (ChoiceOption("a", "A"),))
+    actions = (AvailableAction("go", "Go"),)
+    public = {"draw_pile_count": 3, "turn_direction": -1, "fields": {"x": "y"}}
+    state = make_state(pending_choice=choice, available_actions=actions, public_state=public)
+    assert state.pending_choice == choice
+    assert state.available_actions == actions
+    assert state.public_state["fields"]["x"] == "y"
+    assert make_state().public_state == make_state(public_state=None).public_state
+
+
+@pytest.mark.parametrize("clone", [copy.deepcopy, lambda v: pickle.loads(pickle.dumps(v))])
+def test_new_state_fields_survive_copy_and_pickle(clone) -> None:
+    state = make_state(
+        vars={"active": None, "count": 2},
+        turn_direction=-1,
+        pending_choice=PendingChoice("pick", "player-1", "Pick one"),
+    )
+    copied = clone(state)
+    assert copied == state
+    with pytest.raises(TypeError):
+        copied.vars["count"] = 3  # type: ignore[index]
