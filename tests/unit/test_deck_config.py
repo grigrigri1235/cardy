@@ -89,8 +89,8 @@ def _groups_config(groups: Any, deck_size: int = 12) -> GameConfig:
 def test_deck_groups_expand_in_order() -> None:
     cfg = _groups_config(
         [
-            {"for_each": {"a": ["1", "2"], "b": ["x", "y"]}, "copies": 2},
-            {"attributes": {"b": "w"}, "copies": 4},
+            {"cartesian": {"a": ["1", "2"], "b": ["x", "y"]}, "copies": 2},
+            {"cards": [{"b": "w"}], "copies": 4},
         ]
     )
     expected = [
@@ -102,9 +102,9 @@ def test_deck_groups_expand_in_order() -> None:
     assert GameConfig.from_dict(cfg.to_dict()) == cfg
 
 
-def test_deck_group_combines_attributes_with_for_each_and_defaults_to_one_copy() -> None:
-    cfg = _groups_config([{"attributes": {"k": "z"}, "for_each": {"a": ["1", "2"]}}], 2)
-    assert cfg.to_dict()["deck"] == [{"k": "z", "a": "1"}, {"k": "z", "a": "2"}]
+def test_deck_group_defaults_to_one_copy() -> None:
+    cfg = _groups_config([{"cartesian": {"a": ["1", "2"]}}, {"cards": [{"k": "z"}]}], 3)
+    assert cfg.to_dict()["deck"] == [{"a": "1"}, {"a": "2"}, {"k": "z"}]
 
 
 @pytest.mark.parametrize(
@@ -114,24 +114,24 @@ def test_deck_group_combines_attributes_with_for_each_and_defaults_to_one_copy()
         ({"groups": []}, "non-empty list"),
         ({"groups": {}}, "non-empty list"),
         ({"groups": ["a"]}, r"groups\[0\] must be an object"),
-        ({"groups": [{"attributes": {"a": "1"}, "count": 2}]}, "unknown key"),
-        ({"groups": [{"copies": 2}]}, "'attributes' or 'for_each'"),
-        ({"groups": [{"attributes": {}}]}, "non-empty object"),
-        ({"groups": [{"attributes": None}]}, "non-empty object"),
-        ({"groups": [{"for_each": []}]}, "non-empty object"),
-        ({"groups": [{"attributes": {"": "1"}}]}, "invalid attribute name"),
-        ({"groups": [{"attributes": {"a": 1}}]}, "non-empty string"),
-        ({"groups": [{"for_each": {"a": "12"}}]}, "non-empty list"),
-        ({"groups": [{"for_each": {"a": []}}]}, "non-empty list"),
-        ({"groups": [{"for_each": {"a": ["1", " "]}}]}, "non-empty string"),
-        ({"groups": [{"for_each": {"a": ["1", "1"]}}]}, "repeats"),
-        ({"groups": [{"attributes": {"a": "1"}, "for_each": {"a": ["2"]}}]}, "both"),
-        ({"groups": [{"attributes": {"card_id": "1"}}]}, "must not define 'card_id'"),
-        ({"groups": [{"for_each": {"card_id": ["1"]}}]}, "must not define 'card_id'"),
-        ({"groups": [{"attributes": {"a": "1"}, "copies": 0}]}, "copies"),
-        ({"groups": [{"attributes": {"a": "1"}, "copies": True}]}, "copies"),
-        ({"groups": [{"attributes": {"a": "1"}, "copies": "2"}]}, "copies"),
-        ({"groups": [{"attributes": {"a": "1"}, "copies": 10**12}]}, "must equal the number"),
+        ({"groups": [{"cards": [{"a": "1"}], "count": 2}]}, "unknown key"),
+        ({"groups": [{"copies": 2}]}, "cartesian"),
+        ({"groups": [{"cards": [{}]}]}, "empty"),
+        ({"groups": [{"cards": None}]}, "non-empty list"),
+        ({"groups": [{"cartesian": []}]}, "non-empty object"),
+        ({"groups": [{"cards": [{"": "1"}]}]}, "invalid attribute name"),
+        ({"groups": [{"cards": [{"a": 1}]}]}, "non-empty string"),
+        ({"groups": [{"cartesian": {"a": "12"}}]}, "non-empty list"),
+        ({"groups": [{"cartesian": {"a": []}}]}, "non-empty list"),
+        ({"groups": [{"cartesian": {"a": ["1", " "]}}]}, "non-empty string"),
+        ({"groups": [{"cartesian": {"a": ["1", "1"]}}]}, "repeats"),
+        ({"groups": [{"cards": [{"a": "1"}], "cartesian": {"a": ["2"]}}]}, "cartesian"),
+        ({"groups": [{"cards": [{"card_id": "1"}]}]}, "must not define 'card_id'"),
+        ({"groups": [{"cartesian": {"card_id": ["1"]}}]}, "must not define 'card_id'"),
+        ({"groups": [{"cards": [{"a": "1"}], "copies": 0}]}, "copies"),
+        ({"groups": [{"cards": [{"a": "1"}], "copies": True}]}, "copies"),
+        ({"groups": [{"cards": [{"a": "1"}], "copies": "2"}]}, "copies"),
+        ({"groups": [{"cards": [{"a": "1"}], "copies": 10**12}]}, "must equal the number"),
     ],
 )
 def test_bad_deck_groups_rejected(deck: Any, match: str) -> None:
