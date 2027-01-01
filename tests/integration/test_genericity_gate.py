@@ -34,7 +34,6 @@ _TIMEOUT = 15.0
 
 States = dict[str, dict[str, Any]]
 
-# requirements-b.md, section 4.2
 STATE_KEYS = {
     "phase", "game_name", "active_player_id", "winner_id", "you", "players",
     "table", "zones", "public_state", "pending_choice", "last_action",
@@ -45,13 +44,16 @@ TABLE_KEYS = {"cards", "top_card", "count"}
 PUBLIC_KEYS = {"draw_pile_count", "turn_direction", "fields"}
 CHOICE_KEYS = {"choice_id", "player_id", "prompt", "options"}
 OPTION_KEYS = {"value", "label", "accent_hex"}
+ZONE_KEYS = {"zone_id", "label", "layout", "count", "top_card", "cards"}
+FIELD_KEYS = {"key", "label", "value"}
 LAST_KEYS = {"player_id", "username", "action_type", "cards", "summary", "details"}
 CARD_KEYS = {"card_id", "attributes", "display"}
 DISPLAY_KEYS = {
     "corner_label", "center_symbol", "short_label", "label", "accent_hex", "badge_pills",
 }
 ACTION_KEYS = {
-    "action_type", "label", "playable_card_ids", "min_cards", "max_cards", "params_schema",
+    "action_type", "kind", "style", "label", "playable_card_ids", "min_cards", "max_cards",
+    "params_schema", "choice_id", "options",
 }
 
 
@@ -67,8 +69,9 @@ def pick_move(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     actions = payload["you"]["available_actions"]
     assert actions, f"the holder must be offered an action, last: {payload['last_action']}"
     action = actions[0]
-    if action["max_cards"] == 0:
+    if action["kind"] == "simple":
         return action["action_type"], {}
+    assert action["kind"] == "card_selection", f"unknown action kind: {action}"
     wanted = max(1, action["min_cards"])
     cards = action["playable_card_ids"][:wanted]
     assert len(cards) == wanted, f"action offered without enough playable cards: {action}"
@@ -88,6 +91,39 @@ def _check_cards(cards: list[dict[str, Any]], where: str) -> None:
         _keys(card["display"], DISPLAY_KEYS, f"{where}.display")
 
 
+def _check_action(action: dict[str, Any]) -> None:
+    assert action["style"] in {"primary", "secondary"}, f"unknown style: {action}"
+    assert action["params_schema"] is None or action["params_schema"], (
+        f"an empty params_schema is sent as null: {action}"
+    )
+    assert action["choice_id"] is None and action["options"] == [], action
+    counts = (action["min_cards"], action["max_cards"])
+    if action["kind"] == "simple":
+        assert counts == (None, None), f"simple actions send null card counts: {action}"
+    else:
+        assert action["kind"] == "card_selection", f"unknown action kind: {action}"
+        assert all(type(n) is int for n in counts), f"card counts must be ints: {action}"
+
+
+def _check_zones(
+    zones: list[dict[str, Any]], table: dict[str, Any], draw_pile_count: int | None
+) -> None:
+    expected = ["table_pile"]
+    if draw_pile_count is not None:
+        expected.insert(0, "draw_pile")
+    assert [z["zone_id"] for z in zones] == expected, f"zones in order: {zones}"
+    for zone in zones:
+        _keys(zone, ZONE_KEYS, f"zones[{zone['zone_id']}]")
+        assert zone["cards"] == [], "table cards are listed only in table.cards"
+        if zone["zone_id"] == "draw_pile":
+            assert zone["label"] == "Draw Pile" and zone["layout"] == "facedown"
+            assert zone["count"] == draw_pile_count and zone["top_card"] is None
+        else:
+            assert zone["label"] == "Table Pile" and zone["layout"] == "stack"
+            assert zone["count"] == table["count"]
+            assert zone["top_card"] == table["top_card"]
+
+
 def check_schema(payload: dict[str, Any]) -> None:
     json.dumps(payload)  # the payload must be sendable as it is
     _keys(payload, STATE_KEYS, "STATE_UPDATE")
@@ -95,6 +131,7 @@ def check_schema(payload: dict[str, Any]) -> None:
     _check_cards(payload["you"]["hand"], "you.hand[]")
     for action in payload["you"]["available_actions"]:
         _keys(action, ACTION_KEYS, "available_actions[]")
+        _check_action(action)
     for player in payload["players"]:
         _keys(player, PLAYER_KEYS, "players[]")
     table = payload["table"]
@@ -102,13 +139,9 @@ def check_schema(payload: dict[str, Any]) -> None:
     _check_cards(table["cards"], "table.cards[]")
     public = payload["public_state"]
     _keys(public, PUBLIC_KEYS, "public_state")
-    zones = {"table_pile"}
-    if public["draw_pile_count"] is not None:
-        zones.add("draw_pile")
-        _keys(payload["zones"]["draw_pile"], {"layout", "count"}, "zones.draw_pile")
-    _keys(payload["zones"], zones, "zones")
-    _keys(payload["zones"]["table_pile"], TABLE_KEYS | {"layout"}, "zones.table_pile")
-    _check_cards(payload["zones"]["table_pile"]["cards"], "zones.table_pile.cards[]")
+    for entry in public["fields"]:
+        _keys(entry, FIELD_KEYS, "public_state.fields[]")
+    _check_zones(payload["zones"], table, public["draw_pile_count"])
     if payload["pending_choice"] is not None:
         _keys(payload["pending_choice"], CHOICE_KEYS, "pending_choice")
         for option in payload["pending_choice"]["options"]:
@@ -131,41 +164,48 @@ def synthetic_config() -> dict[str, Any]:
         "max_turns": 200,
         "shuffle_seed": SEED,
         "deck": {"groups": [
-            {"for_each": {"element": ["fire", "water", "earth"], "power": powers}}
+            {"cartesian": {"element": ["fire", "water", "earth"], "power": powers}}
         ]},
         "rules": {
             "orderings": {"powers": powers},
-            "setup": [{"do": "deal_to_pile", "to": "table", "count": 1}],
+            "setup": {"effects": [{"do": "deal_to_pile", "to": "table", "count": 1}]},
             "actions": {
                 "play": {
+                    "kind": "card_selection",
+                    "style": "primary",
                     "label": "Play",
+                    "past_tense": "played",
                     "min_cards": 1,
                     "max_cards": 1,
-                    "guards": [{
-                        "check": "top_card == null or card.element == top_card.element"
-                        " or order_index(card.power, 'powers')"
-                        " > order_index(top_card.power, 'powers')",
-                        "error": "INVALID_CARD",
-                        "message": "Needs the same element or a higher power.",
+                    "validate": [{
+                        "when": "top_card == null or card.element == top_card.element"
+                        " or order_index('powers', card.power)"
+                        " > order_index('powers', top_card.power)",
+                        "error_type": "invalid_card",
+                        "error_message": "Needs the same element or a higher power.",
                     }],
                     "effects": [{"do": "move_cards"}],
                 },
                 "draw": {
+                    "kind": "simple",
                     "label": "Draw",
-                    "guards": [{
-                        "check": "deck_count > 0 or table_count > 1",
-                        "message": "There is no card to draw.",
+                    "past_tense": "drew a card",
+                    "validate": [{
+                        "when": "deck_count > 0 or table_count > 1",
+                        "error_message": "There is no card to draw.",
                     }],
                     "effects": [{
-                        "do": "draw_cards", "player": "player_id", "count": 1,
+                        "do": "draw_cards", "player": "player.id", "count": 1,
                         "auto_recycle": True, "keep_top": 1,
                     }],
                 },
                 "pass": {
+                    "kind": "simple",
                     "label": "Pass",
-                    "guards": [{
-                        "check": "deck_count == 0 and table_count <= 1",
-                        "message": "A card can still be drawn.",
+                    "past_tense": "passed",
+                    "validate": [{
+                        "when": "deck_count == 0 and table_count <= 1",
+                        "error_message": "A card can still be drawn.",
                     }],
                     "effects": [],
                 },
