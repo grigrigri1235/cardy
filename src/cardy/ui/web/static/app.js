@@ -531,8 +531,7 @@ async function loadConfigs() {
     const { configs, defaults } = await api("/api/configs", { method: "GET" });
     $("host-config").replaceChildren(...configs.map((config) => {
       const option = el("option", "",
-        `${config.game_name} (${config.min_players}-${config.max_players} players, `
-        + `deck ${config.deck_size}, hand ${config.initial_hand_size})`);
+        `${config.game_name} (${config.min_players}-${config.max_players} players)`);
       option.value = config.path;
       return option;
     }));

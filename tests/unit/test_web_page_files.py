@@ -48,10 +48,16 @@ def test_markup_follows_the_table():
 def test_page_script_uses_the_new_message_and_server_fields():
     text = (STATIC / "app.js").read_text(encoding="utf-8")
     for name in (
-        "config_path", "join_address", "is_host", "deck_size", "initial_hand_size",
+        "config_path", "join_address", "is_host",
         "Array.isArray(raw.zones)", '"card_selection"', "--n", "--i", '"LEAVE"',
         " left the game", " cleared", "Select a card", "Waiting for ",
         "The game ended: the host left or the connection was lost.",
     ):
         assert name in text, name
     assert "data?.error" not in text
+
+
+def test_game_list_shows_only_name_and_player_range():
+    text = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "`${config.game_name} (${config.min_players}-${config.max_players} players)`" in text
+    assert "deck_size" not in text
