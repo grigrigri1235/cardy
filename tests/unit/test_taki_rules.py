@@ -344,12 +344,18 @@ def test_playing_a_card_not_in_hand_is_rejected(build):
         act(state, "play", {"card_ids": [hand(state, "p2")[0].card_id]})
 
 
-@pytest.mark.parametrize("name", ["blue 3", "green 5", "wild"])
-def test_chosen_color_allows_that_color_same_value_or_wild(build, name):
+@pytest.mark.parametrize("name", ["blue 3", "wild"])
+def test_chosen_color_allows_that_color_or_a_wild(build, name):
     state = build([[name, "red 1"], FILLER], color="blue")
     after = play(state, name)
     assert kind(after.table.cards[-1]) == name
     assert after.vars["active_color"] is None, "a new play resets the chosen color"
+
+
+def test_chosen_color_refuses_a_card_matching_only_by_value(build):
+    state = build([["green 5", "red 1"], FILLER], color="blue")
+    with pytest.raises(InvalidCardError):
+        play(state, "green 5")
 
 
 def test_chosen_color_overrides_the_color_of_the_top_card(build):
