@@ -255,7 +255,7 @@ def test_broadcast_lobby_pushes_only_to_joined_clients_and_updates_on_join() -> 
 
 
 # ---------------------------------------------------------------------------
-# Individualized STATE_UPDATE Broadcasts on START_GAME and PLAY_CARD
+# Individualized STATE_UPDATE Broadcasts on START_GAME and ACTION
 # ---------------------------------------------------------------------------
 
 
@@ -331,7 +331,7 @@ def test_start_game_and_valid_play_card_broadcast_individualized_states() -> Non
                 assert secret not in s3_json
 
             # Alice plays valid card "alice-2" -> all 3 receive updated individualized STATE_UPDATE
-            c1.send_play_card("alice-2")
+            c1.send_action("play", {"card_ids": ["alice-2"]})
             u1 = _recv_until_type(c1, MessageType.STATE_UPDATE).payload
             u2 = _recv_until_type(c2, MessageType.STATE_UPDATE).payload
             u3 = _recv_until_type(c3, MessageType.STATE_UPDATE).payload
@@ -372,14 +372,14 @@ def test_rejected_moves_do_not_trigger_state_broadcast() -> None:
             c2.poll_messages()
 
             # Bob plays out of turn -> ERROR only to Bob, NO STATE_UPDATE anywhere
-            c2.send_play_card("b1")
+            c2.send_action("play", {"card_ids": ["b1"]})
             err_turn = _recv_until_type(c2, MessageType.ERROR)
             assert err_turn.payload["code"] == "OUT_OF_TURN"
             _assert_no_message_of_type(c1, MessageType.STATE_UPDATE)
             _assert_no_message_of_type(c2, MessageType.STATE_UPDATE)
 
             # Alice plays unknown card -> ERROR only to Alice, NO STATE_UPDATE anywhere
-            c1.send_play_card("missing-card")
+            c1.send_action("play", {"card_ids": ["missing-card"]})
             err_card = _recv_until_type(c1, MessageType.ERROR)
             assert err_card.payload["code"] == "INVALID_CARD"
             _assert_no_message_of_type(c1, MessageType.STATE_UPDATE)
@@ -406,7 +406,7 @@ def test_winning_move_broadcasts_game_over_to_all_joined_clients() -> None:
             _recv_until_type(c1, MessageType.STATE_UPDATE)
             _recv_until_type(c2, MessageType.STATE_UPDATE)
 
-            c1.send_play_card("last-card")
+            c1.send_action("play", {"card_ids": ["last-card"]})
             go1 = _recv_until_type(c1, MessageType.GAME_OVER).payload
             go2 = _recv_until_type(c2, MessageType.GAME_OVER).payload
             expected = {

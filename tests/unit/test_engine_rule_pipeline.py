@@ -290,13 +290,6 @@ def test_the_view_cannot_read_a_hand() -> None:
         _act(_state(view), "sit_out")
 
 
-def test_the_passed_tag_fills_the_temporary_custom_state() -> None:
-    effects = [{"do": "add_player_tag", "player": "player_id", "tag": "passed"}]
-    rule_set = {"actions": {"pass": {"effects": effects}}}
-    new = _act(_state(rule_set), "pass")
-    assert new.custom_state["passed_player_ids"] == ("p1",)
-
-
 # --- setup ----------------------------------------------------------------------------
 
 SETUP_RULES = {

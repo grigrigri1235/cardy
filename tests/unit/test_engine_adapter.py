@@ -8,7 +8,6 @@ time.
 
 from __future__ import annotations
 
-import json
 import random
 from dataclasses import replace
 from typing import Any
@@ -17,18 +16,14 @@ import pytest
 
 from cardy.contracts.config import GameConfig
 from cardy.contracts.engine import (
-    ACTION_PASS,
-    ACTION_PLAY,
     GameAction,
     EngineResult,
     GameEngineProtocol,
     GamePhase,
     GameStateProtocol,
-    PlayCardAction,
 )
 from cardy.contracts.errors import (
     InvalidActionError,
-    InvalidConfigError,
     InvalidCardError,
     OutOfTurnError,
     PlayerNotFoundError,
@@ -37,7 +32,6 @@ from cardy.engine import rules, setup
 from cardy.engine.adapter import EngineAdapter, make_engine
 from cardy.engine.model import Card, GameState
 from cardy.interpreter.runtime import EffectRun, RuleInterpreter
-from cardy.ui.start_screen import run_start_screen
 from tests.doubles.fake_engine_functions import FakeEngineFunctions
 
 ROUND_ONE = [("player-5", "Alice"), ("player-9", "Bob"), ("player-12", "Cara")]
@@ -90,10 +84,14 @@ def _active_card(state: GameStateProtocol) -> tuple[str, str]:
     return state.active_player_id, _hands(state)[state.active_player_id][0]
 
 
+def _play(player_id: str, card_id: str) -> GameAction:
+    return GameAction(player_id, "play", {"card_ids": [card_id]})
+
+
 def _play_until_finished(engine: EngineAdapter) -> EngineResult:
     for _ in range(100):
         player_id, card_id = _active_card(engine.get_state())
-        result = engine.handle_action(PlayCardAction(player_id, card_id))
+        result = engine.handle_action(_play(player_id, card_id))
         if result.game_over:
             return result
     raise AssertionError("Game did not finish.")
@@ -140,7 +138,7 @@ def test_handle_action_before_start_raises_invalid_action(
 ) -> None:
     engine = make_engine(_config())
     with pytest.raises(InvalidActionError):
-        engine.handle_action(PlayCardAction("player-5", "card-001"))
+        engine.handle_action(_play("player-5", "card-001"))
     assert engine.get_state().phase is GamePhase.LOBBY
 
 
@@ -236,7 +234,7 @@ def test_restart_after_game_over_builds_a_fresh_round_with_new_ids(
     assert len(state.deck) == 12 - 4
     assert engine.get_state() is state
 
-    result = engine.handle_action(PlayCardAction(*_active_card(state)))
+    result = engine.handle_action(_play(*_active_card(state)))
     assert result.game_over is False
     assert result.state.active_player_id == "player-14"
 
@@ -244,7 +242,7 @@ def test_restart_after_game_over_builds_a_fresh_round_with_new_ids(
 def test_restart_while_playing_also_rebuilds_state(fakes: FakeEngineFunctions) -> None:
     engine = make_engine(_config())
     first = engine.start_game(ROUND_ONE)
-    engine.handle_action(PlayCardAction(*_active_card(first)))
+    engine.handle_action(_play(*_active_card(first)))
 
     state = engine.start_game(ROUND_TWO)
 
@@ -261,7 +259,7 @@ def test_failed_start_keeps_previous_state(fakes: FakeEngineFunctions) -> None:
         engine.start_game([("player-5", "Alice")])
     assert engine.get_state() is lobby_state
     with pytest.raises(InvalidActionError):
-        engine.handle_action(PlayCardAction("player-5", "card-001"))
+        engine.handle_action(_play("player-5", "card-001"))
 
     playing = engine.start_game(ROUND_ONE)
     with pytest.raises(InvalidActionError):
@@ -270,21 +268,6 @@ def test_failed_start_keeps_previous_state(fakes: FakeEngineFunctions) -> None:
 
 
 # --- handle_action -----------------------------------------------------------
-
-
-def test_game_action_play_with_one_card_calls_handle_action(
-    fakes: FakeEngineFunctions,
-) -> None:
-    engine = make_engine(_config())
-    started = engine.start_game(ROUND_ONE)
-    player_id, card_id = _active_card(started)
-
-    result = engine.handle_action(
-        GameAction(player_id, ACTION_PLAY, {"card_ids": [card_id]})
-    )
-
-    assert fakes.calls[-1] == ("handle_action", started, player_id, card_id)
-    assert engine.get_state() is result.state
 
 
 @pytest.mark.parametrize("kind", ["two_cards", "pass", "shuffle"])
@@ -296,8 +279,8 @@ def test_game_action_unsupported_raises_invalid_action_and_keeps_state(
     player_id, _ = _active_card(started)
     held = _hands(started)[player_id]
     action = {
-        "two_cards": GameAction(player_id, ACTION_PLAY, {"card_ids": held[:2]}),
-        "pass": GameAction(player_id, ACTION_PASS, {}),
+        "two_cards": GameAction(player_id, "play", {"card_ids": held[:2]}),
+        "pass": GameAction(player_id, "pass", {}),
         "shuffle": GameAction(player_id, "shuffle", {}),
     }[kind]
     calls_before = len(fakes.calls)
@@ -316,7 +299,7 @@ def test_handle_action_passes_action_to_handle_action_and_stores_new_state(
     started = engine.start_game(ROUND_ONE)
     player_id, card_id = _active_card(started)
 
-    result = engine.handle_action(PlayCardAction(player_id, card_id))
+    result = engine.handle_action(_play(player_id, card_id))
 
     assert fakes.calls[-1] == ("handle_action", started, player_id, card_id)
     assert isinstance(result, EngineResult)
@@ -335,7 +318,7 @@ def test_handle_action_winning_move_maps_to_game_over_result(
     engine = make_engine(_config(initial_hand_size=1))
     started = engine.start_game(ROUND_ONE)
 
-    result = engine.handle_action(PlayCardAction(*_active_card(started)))
+    result = engine.handle_action(_play(*_active_card(started)))
 
     assert result.game_over is True
     assert result.winner_id == "player-5"
@@ -358,7 +341,7 @@ def test_handle_action_reports_draw_with_end_reason_and_no_winner(
         )
 
     monkeypatch.setattr(rules, "handle_action", _draw)
-    result = engine.handle_action(PlayCardAction(*_active_card(started)))
+    result = engine.handle_action(_play(*_active_card(started)))
 
     assert result.game_over is True
     assert result.winner_id is None
@@ -382,7 +365,7 @@ def test_handle_action_error_propagates_and_keeps_state(
     engine = make_engine(_config())
     started = engine.start_game(ROUND_ONE)
     with pytest.raises(expected):
-        engine.handle_action(PlayCardAction(player_id, card_id))
+        engine.handle_action(_play(player_id, card_id))
     assert engine.get_state() is started
 
 
@@ -391,9 +374,9 @@ def test_handle_action_after_game_over_raises_invalid_action(
 ) -> None:
     engine = make_engine(_config(initial_hand_size=1))
     started = engine.start_game(ROUND_ONE)
-    finished = engine.handle_action(PlayCardAction(*_active_card(started)))
+    finished = engine.handle_action(_play(*_active_card(started)))
     with pytest.raises(InvalidActionError):
-        engine.handle_action(PlayCardAction("player-9", "card-001"))
+        engine.handle_action(_play("player-9", "card-001"))
     assert engine.get_state() is finished.state
 
 
@@ -440,7 +423,7 @@ def test_remove_player_after_game_over_keeps_game_over_and_winner(
 ) -> None:
     engine = make_engine(_config(initial_hand_size=1))
     started = engine.start_game(ROUND_ONE)
-    engine.handle_action(PlayCardAction(*_active_card(started)))
+    engine.handle_action(_play(*_active_card(started)))
 
     result = engine.remove_player("player-12")
 
@@ -502,24 +485,13 @@ def test_engine_factory_spec_resolves_to_make_engine() -> None:
     assert factory is make_engine
 
 
-# --- hooks are no longer supported (#135) ---------------------------------------
-
-
-@pytest.mark.parametrize("rule_set", [None, {"actions": {"wait": {"effects": []}}}])
-def test_a_config_with_hooks_is_rejected(rule_set: dict | None) -> None:
-    config = _config(hooks={"check_end": "os.path:join"}, rules=rule_set)
-    with pytest.raises(InvalidConfigError, match="check_end"):
-        EngineAdapter(config)
-
-
-def test_empty_hooks_are_accepted() -> None:
-    assert make_engine(_config(hooks={})).get_state().phase is GamePhase.LOBBY
+# --- without rules ----------------------------------------------------------
 
 
 def test_config_without_rules_plays_like_sprint_one() -> None:
     engine = EngineAdapter(_config(initial_hand_size=3, shuffle_seed=1))
     engine.start_game(ROUND_ONE[:2])
-    engine.handle_action(PlayCardAction(*_active_card(engine.get_state())))
+    engine.handle_action(_play(*_active_card(engine.get_state())))
     active = engine.get_state().active_player_id
     with pytest.raises(InvalidActionError):
         engine.handle_action(GameAction(active, "pass", {}))
@@ -527,38 +499,3 @@ def test_config_without_rules_plays_like_sprint_one() -> None:
         engine.handle_action(
             GameAction(active, "play", {"card_ids": _hands(engine.get_state())[active][:2]})
         )
-
-
-def test_hosting_with_hooks_prints_error_not_traceback(tmp_path) -> None:
-    cfg = tmp_path / "bad_hooks.json"
-    cfg.write_text(
-        json.dumps(
-            {
-                "game_name": "bad",
-                "deck_size": 12,
-                "initial_hand_size": 3,
-                "min_players": 2,
-                "max_players": 4,
-                "end_condition": "empty_hand",
-                "max_turns": None,
-                "shuffle_seed": None,
-                "hooks": {"check_end": "no_such_module_xyz:f"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    answers = iter(["1", str(cfg), "Alice", "127.0.0.1", "0", "back", "3"])
-    outputs: list[str] = []
-
-    def input_fn(prompt: str = "") -> str:
-        outputs.append(prompt)
-        return next(answers)
-
-    result = run_start_screen(
-        engine_factory=make_engine, input_fn=input_fn, output_fn=outputs.append
-    )
-
-    assert result is None
-    assert any(
-        "Error starting host session" in line and "check_end" in line for line in outputs
-    )

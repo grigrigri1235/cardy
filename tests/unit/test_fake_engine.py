@@ -8,14 +8,10 @@ from cardy.contracts.engine import (
     AvailableAction,
     CardProtocol,
     GameEngineProtocol,
-    ACTION_PASS,
-    ACTION_PLAY,
-    CUSTOM_STATE_PASSED_PLAYERS,
     GameAction,
     GamePhase,
     GameStateProtocol,
     HandProtocol,
-    PlayCardAction,
     PlayerProtocol,
     TableProtocol,
 )
@@ -53,12 +49,12 @@ def test_fake_engine_turn_validation_and_card_in_hand_and_win() -> None:
     engine.start_game([("p1", "Alice"), ("p2", "Bob")])
 
     with pytest.raises(OutOfTurnError):
-        engine.handle_action(PlayCardAction(player_id="p2", card_id="c2"))
+        engine.handle_action(_play("p2", "c2"))
 
     with pytest.raises(InvalidCardError):
-        engine.handle_action(PlayCardAction(player_id="p1", card_id="nonexistent"))
+        engine.handle_action(_play("p1", "nonexistent"))
 
-    result = engine.handle_action(PlayCardAction(player_id="p1", card_id="c1"))
+    result = engine.handle_action(_play("p1", "c1"))
     assert result.game_over is True
     assert result.winner_id == "p1"
     assert result.state.phase is GamePhase.FINISHED
@@ -68,7 +64,7 @@ def test_fake_engine_turn_validation_and_card_in_hand_and_win() -> None:
     assert result.state.table.top_card.card_id == "c1"
 
     with pytest.raises(InvalidActionError):
-        engine.handle_action(PlayCardAction(player_id="p2", card_id="c2"))
+        engine.handle_action(_play("p2", "c2"))
 
 
 def test_fake_engine_remove_player_mid_game_and_forfeit_win() -> None:
@@ -94,11 +90,11 @@ def test_fake_engine_remove_player_mid_game_and_forfeit_win() -> None:
 
 
 def _play(player_id: str, *card_ids: str) -> GameAction:
-    return GameAction(player_id, ACTION_PLAY, {"card_ids": list(card_ids)})
+    return GameAction(player_id, "play", {"card_ids": list(card_ids)})
 
 
 def _pass(player_id: str) -> GameAction:
-    return GameAction(player_id, ACTION_PASS, {})
+    return GameAction(player_id, "pass", {})
 
 
 def _three_player_engine() -> FakeGameEngine:
@@ -121,7 +117,6 @@ def test_action_play_plays_all_cards_in_order_and_sets_last_action() -> None:
     assert (last.player_id, last.username, last.action_type) == ("p1", "Alice", "play")
     assert [c.card_id for c in last.cards] == ["a2", "a1"]
     assert last.cards[1].to_dict() == {"card_id": "a1", "rank": "3", "suit": "H"}
-    assert result.state.custom_state[CUSTOM_STATE_PASSED_PLAYERS] == ()
 
 
 def test_action_play_with_unowned_card_changes_nothing() -> None:
@@ -157,7 +152,6 @@ def test_pass_skips_passed_players_and_resets_sub_round() -> None:
 
     res = engine.handle_action(_pass("p2"))
     assert res.state.active_player_id == "p3"
-    assert res.state.custom_state[CUSTOM_STATE_PASSED_PLAYERS] == ("p2",)
     assert res.state.last_action is not None
     assert res.state.last_action.action_type == "pass"
     assert res.state.last_action.cards == ()
@@ -171,7 +165,6 @@ def test_pass_skips_passed_players_and_resets_sub_round() -> None:
     state = engine.get_state()
     assert state.table.top_card is None
     assert state.active_player_id == "p3"
-    assert state.custom_state[CUSTOM_STATE_PASSED_PLAYERS] == ()
     assert state.last_action is not None
     assert state.last_action.action_type == "pass"
 
@@ -183,13 +176,6 @@ def test_action_play_winning_last_cards_finishes_game() -> None:
     assert result.game_over is True
     assert result.winner_id == "p2"
     assert result.state.active_player_id is None
-
-
-def test_old_play_card_action_still_sets_last_action() -> None:
-    engine = _three_player_engine()
-    result = engine.handle_action(PlayCardAction(player_id="p1", card_id="a1"))
-    assert result.state.last_action is not None
-    assert [c.card_id for c in result.state.last_action.cards] == ["a1"]
 
 
 def test_fake_engine_publishes_actions_for_the_active_player() -> None:

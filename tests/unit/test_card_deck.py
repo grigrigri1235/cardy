@@ -164,13 +164,13 @@ def test_game_config_copy_and_pickle_round_trip():
         min_players=2,
         max_players=4,
         deck=[{"rank": str(i)} for i in range(4)],
-        hooks={"validate_action": "pkg.rules:validate_action"},
+        rules={"actions": {"wait": {"effects": []}}},
     )
     for clone in _round_trips(config):
         assert clone == config
         assert hash(clone) == hash(config)
         with pytest.raises(TypeError):
-            clone.hooks["x"] = "y"
+            clone.rules["x"] = "y"
     plain = GameConfig(deck_size=4, initial_hand_size=1, min_players=2, max_players=2)
     for clone in _round_trips(plain):
         assert clone == plain

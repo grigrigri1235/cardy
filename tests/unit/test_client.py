@@ -302,7 +302,7 @@ def test_send_commands_and_background_queue_and_callbacks() -> None:
                         {"phase": "PLAYING", "active_player_id": "p-1"},
                     ),
                 )
-            elif msg["type"] == "PLAY_CARD":
+            elif msg["type"] == "ACTION":
                 send_message(
                     conn,
                     make_message(
@@ -344,10 +344,10 @@ def test_send_commands_and_background_queue_and_callbacks() -> None:
         with pytest.raises(ClientValidationError):
             client.receive(timeout=-1)
         with pytest.raises(ClientValidationError):
-            client.send_play_card("   ")
+            client.send_action("   ")
 
         client.send_start_game()
-        client.send_play_card("c-42")
+        client.send_action("play", {"card_ids": ["c-42"]})
 
         assert callback_event.wait(timeout=2.0)
         m1 = client.receive(timeout=2.0)
@@ -366,7 +366,7 @@ def test_send_commands_and_background_queue_and_callbacks() -> None:
         assert client.is_connected is False
         assert server_ready_for_disconnect.wait(timeout=2.0)
         assert disconnects == []  # explicit close should not trigger unexpected disconnect callback
-        assert [m["type"] for m in received_on_server] == ["START_GAME", "PLAY_CARD", "LEAVE"]
+        assert [m["type"] for m in received_on_server] == ["START_GAME", "ACTION", "LEAVE"]
 
 
 def test_poll_messages_drains_all_queued_messages() -> None:
@@ -632,7 +632,7 @@ def test_send_action_play_and_pass_helpers_build_wire_payloads() -> None:
             if msg is None:
                 break
             received_on_server.append(msg)
-            if len(received_on_server) >= 5:
+            if len(received_on_server) >= 3:
                 break
         done.set()
 
@@ -645,27 +645,20 @@ def test_send_action_play_and_pass_helpers_build_wire_payloads() -> None:
                 client.send_action(bad_type)  # type: ignore[arg-type]
         with pytest.raises(ClientValidationError):
             client.send_action("play", ["a1"])  # type: ignore[arg-type]
-        for bad_ids in ([], "a1", ["a1", "a1"], ["a1", ""], ["a1", "  "], [1], None):
-            with pytest.raises(ClientValidationError):
-                client.send_play(bad_ids)  # type: ignore[arg-type]
 
-        client.send_play(["a1", "a2"])
-        client.send_pass()
+        client.send_action("play", {"card_ids": ["a1", "a2"]})
         client.send_action("pass")
         client.send_action("foo", {"x": [1, {"y": 2}]})
-        client.send_play_card("c-1")
 
         assert done.wait(timeout=2.0)
-        assert [m["type"] for m in received_on_server] == ["ACTION"] * 4 + ["PLAY_CARD"]
+        assert [m["type"] for m in received_on_server] == ["ACTION"] * 3
         assert received_on_server[0]["payload"] == {
             "action_type": "play",
             "payload": {"card_ids": ["a1", "a2"]},
         }
         assert received_on_server[1]["payload"] == {"action_type": "pass", "payload": {}}
-        assert received_on_server[2]["payload"] == {"action_type": "pass", "payload": {}}
-        assert received_on_server[3] == {
+        assert received_on_server[2] == {
             "type": "ACTION",
             "payload": {"action_type": "foo", "payload": {"x": [1, {"y": 2}]}},
         }
-        assert received_on_server[4]["payload"] == {"card_id": "c-1"}
         client.close()
