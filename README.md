@@ -162,17 +162,17 @@ Cardy ships a President ruleset in [`configs/president.json`](configs/president.
 
 ### Your turn
 
-The table screen shows your hand as numbered cards. Each card is a rank and its suit symbol: `10♠` is the ten of spades, `Q♥` the queen of hearts. A `2` also shows `[CLEAR]`.
+The table screen shows your hand as numbered cards. Each card is a rank and a suit letter: `10S` is the ten of spades, `QH` the queen of hearts. A `2` also shows `[CLEAR]`.
 
 On your turn the prompt accepts:
 
 - a card number, such as `3`;
-- a card label, such as `10♠`. If two cards in your hand share a label, Cardy asks you to use the number instead;
+- a card label, such as `10S`. If two cards in your hand share a label, Cardy asks you to use the number instead;
 - a card id, such as `card-018`;
 - `pass`;
 - `q` to quit.
 
-An illegal move prints an error such as `[ERROR:INVALID_ACTION] Cannot pass on an empty table.` and you are asked again.
+An illegal move prints an error such as `[ERROR:INVALID_ACTION] Cannot pass on empty table.` and you are asked again.
 
 ### What the screen shows
 
@@ -180,31 +180,31 @@ An illegal move prints an error such as `[ERROR:INVALID_ACTION] Cannot pass on a
 ==================== TABLE ====================
 Player: Alice (player-1) | Phase: PLAYING
 Turn: Cara (player-3) - waiting...
-Last Action: Bob: Play (6♦)
-Table Pile: 2 card(s) | Top Card: 6♦
+Last Action: Bob played 6D
+Table Pile: 2 card(s) | Top Card: 6D
 Direction: ->
-Round holder: Bob
+Round Holder: Bob
 Opponents:
   - Bob (player-2): 12 card(s)
   - Cara (player-3): 13 card(s) [ACTIVE]
 Your Hand (11):
-  1. 5♣
-  2. 8♦
-  3. 5♥
-  4. 2♥ [CLEAR]
-  5. A♠
-  6. J♦
-  7. Q♥
-  8. Q♣
-  9. 8♥
-  10. 8♣
-  11. K♣
+  1. 5C
+  2. 8D
+  3. 5H
+  4. 2H [CLEAR]
+  5. AS
+  6. JD
+  7. QH
+  8. QC
+  9. 8H
+  10. 8C
+  11. KC
 ===============================================
 ```
 
-- `Last Action:` shows the most recent play or pass with any cards played, or `(none)` before the first move.
+- `Last Action:` shows who made the most recent move, what they did and any cards played, or `(none)` before the first move.
 - `Direction:` is the order of turns.
-- `Round holder:` is the player who made the last play.
+- `Round Holder:` is the player who made the last play. The line goes away when the table is cleared.
 - A player's tags are shown in capitals and square brackets after their line. President tags a player who passed, and that player sits out until the table is cleared.
 - `[ACTIVE]` marks the player whose turn it is.
 - `Top Card:` is the last card played, or `(empty)` when the table is clear.
@@ -237,7 +237,7 @@ This is a complete config for a small game. Save it as `configs/shapes.json` and
   "max_players": 4,
   "deck": {
     "groups": [
-      {"for_each": {"shape": ["circle", "square", "star"], "size": ["1", "2"]}, "copies": 4}
+      {"cartesian": {"shape": ["circle", "square", "star"], "size": ["1", "2"]}, "copies": 4}
     ]
   },
   "card_display": {
@@ -253,25 +253,28 @@ This is a complete config for a small game. Save it as `configs/shapes.json` and
   "rules": {
     "actions": {
       "play": {
-        "label": "Play",
+        "kind": "card_selection",
+        "style": "primary",
+        "past_tense": "played",
         "min_cards": 1,
         "max_cards": 1,
-        "guards": [
+        "validate": [
           {
-            "check": "top_card == null or card.shape == top_card.shape or card.size == top_card.size",
-            "error": "INVALID_CARD",
-            "message": "Match the shape or the size."
+            "when": "top_card == null or card.shape == top_card.shape or card.size == top_card.size",
+            "error_type": "invalid_card",
+            "error_message": "Match the shape or the size."
           }
         ],
         "effects": [
           {"do": "move_cards"},
-          {"if": "card.shape == 'star'", "then": [{"do": "repeat_turn"}]}
+          {"do": "repeat_turn", "if": "card.shape == 'star'"}
         ]
       },
       "draw": {
         "label": "Draw",
+        "past_tense": "drew a card",
         "effects": [
-          {"do": "draw_cards", "player": "player_id", "count": 1, "auto_recycle": true, "keep_top": 1}
+          {"do": "draw_cards", "player": "player.id", "count": 1, "auto_recycle": true, "keep_top": 1}
         ]
       }
     }
@@ -290,9 +293,17 @@ This is a complete config for a small game. Save it as `configs/shapes.json` and
 | `end_condition` | Only `"empty_hand"`, the default. |
 | `max_turns` | Turn limit, or `null` for none. At the limit the player with the fewest cards wins, and a tie is a draw. |
 | `shuffle_seed` | Integer for a repeatable shuffle, or `null` for a random one. |
-| `deck` | A list of cards, each an object of text attributes, or `{"groups": [...]}`. `null` gives blank cards. |
+| `deck` | A list of cards, each an object of text attributes, or `{"groups": [...]}` (see below). `null` gives blank cards. |
 | `card_display` | How cards look. See below. |
 | `rules` | The game's rules. Without it, a turn is playing any one card. |
+
+Each group of a `deck` has `cartesian` or `cards`:
+
+| Key | Meaning |
+|---|---|
+| `cartesian` | `{attribute: [values]}`. One card for each combination. |
+| `cards` | A list of cards, in order. |
+| `copies` | Times each card of the group appears. Default: 1. |
 
 ### `card_display`
 
@@ -303,10 +314,10 @@ Every slot is optional. In a template, `{name}` stands for the card's attribute 
 | `corner_template` | Text in the card's corner (web). |
 | `center_template` | Text in the middle of the card (web). |
 | `short_template` | Short name, used in the console and in the last action. |
-| `label_template` | Full name of the card (web tooltip). |
-| `display_maps` | Replaces attribute values with other text, in all four templates. |
-| `center_maps` | Replacements for `center_template` only. |
-| `symbol_maps` | Replacements for `center_template` and `short_template`. |
+| `label_template` | Full name of the card (web tooltip). It shows the attribute values as they are. |
+| `display_maps` | Replaces attribute values with other text, in `corner_template` and `center_template`. |
+| `center_maps` | Replacements for `center_template` only. They come before `display_maps`. |
+| `symbol_maps` | Replacements for `short_template` only. |
 | `badge_map` | Small labels for cards with a given value: a text or a list of texts. |
 | `accent_attr` | The attribute that picks the card's color (web). |
 | `accent_colors` | A `#rrggbb` color for each value of `accent_attr`, with an optional `default`. |
@@ -319,16 +330,31 @@ Only `actions` is required.
 
 | Section | Meaning |
 |---|---|
-| `actions` | What a player can do: `label`, `min_cards`, `max_cards`, `guards` (conditions) and `effects`. |
-| `choices` | Questions to a player: `prompt`, `options`, `effects`, and `on_cancel` for when the player leaves without answering. |
-| `setup` | Effects run after the deal. |
-| `vars` | Values the game remembers. |
-| `turn` | `skip_tagged` names a player tag whose holders miss their turns. |
-| `orderings` | Ranked lists of values, to compare cards. |
+| `actions` | What a player can do. See below. |
+| `choices` | Questions to a player: `prompt`, `options` (a list of texts), `on_resolve` (effects, where `choice` is the picked text), and `on_cancel` for when the player leaves without answering. |
+| `setup` | `{"effects": [...]}`, run after the deal. |
+| `initial_vars` | Values the game remembers, and what they start as. Read one as `vars.name`. |
+| `turn_order` | `skip_tagged` names a player tag whose holders miss their turns. |
+| `orderings` | Ranked lists of values, to compare cards: `order_index('ranks', card.rank)`. |
 | `triggers` | `on_player_removed`: effects run when a player leaves. |
-| `public_state_view` | Values shown to every player. |
+| `public_state_view` | A list of values shown to every player, each with `key`, `label` and `value`. |
 
-The effects are `move_cards`, `clear_pile`, `draw_cards`, `recycle_pile`, `deal_to_pile`, `set_var`, `add_player_tag`, `remove_player_tag`, `clear_all_player_tags`, `repeat_turn`, `set_turn`, `advance_turn`, `skip_turns`, `reverse_direction`, `request_choice` and `clear_choice`. An effect can also be `{"if": ..., "then": [...], "else": [...]}`. The shipped configs are examples.
+Each action has these keys:
+
+| Key | Meaning |
+|---|---|
+| `effects` | Required. What the action does. |
+| `past_tense` | Required. Text for the last action, such as `drew a card`. |
+| `label` | Button text. Default: made from the action's name. |
+| `kind` | `card_selection` (the player picks cards, `max_cards` at least 1) or `simple`. Default: `card_selection` if `max_cards` is above 0, else `simple`. |
+| `style` | `primary` or `secondary`. Default: `primary` for `card_selection`, else `secondary`. |
+| `min_cards`, `max_cards` | How many cards to pick. Default: 0. |
+| `validate` | Conditions, checked in order: `when` (must be true), `error_message`, and `error_type` (`invalid_card` or `invalid_action`, the default). |
+| `counts_as_turn` | `false` leaves the action out of `max_turns`. Default: `true`. |
+
+The effects are `move_cards`, `clear_pile`, `draw_cards`, `recycle_pile`, `deal_to_pile`, `set_var`, `add_player_tag`, `remove_player_tag`, `clear_all_player_tags`, `repeat_turn`, `set_turn`, `advance_turn`, `skip_turns`, `reverse_direction`, `request_choice` and `clear_choice`. An effect can have an `if` beside `do`, or be `{"if": ..., "then": [...], "else": [...]}`. The shipped configs are examples.
+
+Arguments that hold a value, such as `value`, `player`, `count` and `where`, are expressions: `"player.id"` is the acting player and `"null"` is no value. Fixed text needs its own quotes inside, such as `"'red'"`. Names, such as `tag`, `pile` and `choice_id`, are plain text.
 
 The console reports a mistake in the config when you host, and names the field or the place. The web page leaves a file that does not load out of its list. If your game is missing there, host it from the console to see why.
 
