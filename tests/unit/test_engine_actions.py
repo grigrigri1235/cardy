@@ -21,8 +21,8 @@ def passing(player_id: str) -> GameAction:
 
 PLAYERS = [("p1", "Ann"), ("p2", "Ben"), ("p3", "Cy")]
 
-PLAY = {"min_cards": 1, "max_cards": 2, "effects": [{"do": "move_cards"}]}
-PASS = {"counts_as_turn": False, "effects": []}
+PLAY = {"min_cards": 1, "max_cards": 2, "past_tense": "played", "effects": [{"do": "move_cards"}]}
+PASS = {"past_tense": "passed", "counts_as_turn": False, "effects": []}
 
 
 def rules_config(play_spec: dict = PLAY, **values: object) -> GameConfig:

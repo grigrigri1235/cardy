@@ -13,6 +13,7 @@ from cardy.engine import adapter as engine_adapter
 from cardy.engine import rules as engine_rules
 
 from tests.acceptance.engine_pipeline_support import (
+    fields,
     NAMES,
     act,
     make_config,
@@ -40,7 +41,7 @@ def test_active_player_leaves_and_the_turn_moves_along_the_direction(players, se
     assert after.active_player_id == expected
     assert after.turn_number == state.turn_number
     assert after.phase is GamePhase.PLAYING
-    assert after.public_state["fields"]["active"] == expected
+    assert fields(after)["active"] == expected
     assert after.available_actions, "actions of the new active player"
 
 
@@ -83,7 +84,7 @@ def test_chooser_leaves_choice_closes_on_cancel_runs_and_turn_moves(direction, e
     assert after.pending_choice is None
     assert after.vars["picked"] == "cancelled"
     assert after.vars["cancelled_by"] == "p2"
-    assert after.vars["active_at_cancel"] == "p2", "on_cancel runs before the turn moves"
+    assert after.vars["active_at_cancel"] == expected, "the turn moves before on_cancel runs"
     assert after.vars["gone"] == "p2"
     assert after.active_player_id == expected
     assert after.available_actions

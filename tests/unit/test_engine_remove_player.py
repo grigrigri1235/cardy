@@ -16,7 +16,7 @@ from cardy.engine.model import GameState, make_state
 from cardy.interpreter.errors import EffectError
 from cardy.interpreter.runtime import RuleInterpreter
 
-PLAIN = {"actions": {"wait": {"effects": []}}}
+PLAIN = {"actions": {"wait": {"past_tense": "waited", "effects": []}}}
 
 
 def _config(rule_set: dict = PLAIN) -> GameConfig:
@@ -101,12 +101,12 @@ def test_the_game_ends_with_one_player_and_then_with_none() -> None:
 
 CHOICE_RULES = {
     **PLAIN,
-    "vars": {"note": None, "seen": None},
+    "initial_vars": {"note": None, "seen": None},
     "choices": {
         "shade": {
             "prompt": "Pick one",
-            "options": [{"value": "red"}],
-            "effects": [],
+            "options": ["red"],
+            "on_resolve": [],
             "on_cancel": [
                 {"do": "set_var", "name": "note", "value": "player.username"},
                 {"do": "set_var", "name": "seen", "value": "active_player_id"},
@@ -121,7 +121,7 @@ def test_the_chooser_leaves() -> None:
     state = _state(CHOICE_RULES, active="p2", pending_choice=CHOICE)
     new = _remove(state, "p2")
     assert new.pending_choice is None
-    assert dict(new.vars) == {"note": "U2", "seen": "p2"}
+    assert dict(new.vars) == {"note": "U2", "seen": "p3"}
     assert new.active_player_id == "p3"
     assert new.available_actions != ()
 
@@ -157,7 +157,7 @@ def _triggered(*effects: dict) -> dict:
         (1, "p1", {"do": "set_turn", "player": "'p4'"}, "p4"),
         (1, "p1", {"do": "advance_turn"}, "p3"),
         (-1, "p1", {"do": "advance_turn"}, "p3"),
-        (1, "p3", {"do": "advance_turn", "count": 2}, "p4"),
+        (1, "p3", {"do": "advance_turn", "steps": 2}, "p4"),
         (1, "p3", {"do": "set_turn", "player": "next_player_id(removed_player_id)"}, "p4"),
     ],
 )
@@ -212,7 +212,7 @@ def test_a_failing_on_cancel_is_dropped_and_the_trigger_still_runs(
     rule_set["choices"] = {
         "shade": {
             **CHOICE_RULES["choices"]["shade"],
-            "on_cancel": [_NOTE, {**_TAG_LEAVER, "player": "player_id"}],
+            "on_cancel": [_NOTE, {**_TAG_LEAVER, "player": "player.id"}],
         }
     }
     new = _remove(_state(rule_set, active="p2", pending_choice=CHOICE), "p2")
@@ -230,7 +230,7 @@ def test_a_failing_trigger_drops_its_changes_and_its_turn_plan(
         {**_TAG_LEAVER, "player": "removed_player_id"},
     )
     new = _remove(_state(rule_set, active="p2", pending_choice=CHOICE), "p2")
-    assert dict(new.vars) == {"note": "U2", "seen": "p2"}  # from on_cancel
+    assert dict(new.vars) == {"note": "U2", "seen": "p3"}  # from on_cancel
     assert new.active_player_id == "p3"
     assert "on_player_removed" in caplog.text
 
@@ -260,19 +260,21 @@ def test_the_rng_advances_only_for_a_list_that_succeeds(fails: bool) -> None:
 
 
 def test_a_failing_view_does_not_stop_a_removal() -> None:
-    view = {"bad": "first(players)", "low": "1 < first(table)", "good": "player_count"}
+    values = {"bad": "first(players)", "low": "1 < first(table)", "good": "player_count"}
+    view = [{"key": key, "label": key, "value": value} for key, value in values.items()]
     rule_set = {
         "actions": {
-            "wait": {"effects": []},
+            "wait": {"past_tense": "waited", "effects": []},
             "guarded": {
-                "guards": [{"check": "1 < top_card", "message": "no"}],
+                "validate": [{"when": "1 < top_card", "error_message": "no"}],
+                "past_tense": "guarded",
                 "effects": [],
             },
         },
         "public_state_view": view,
     }
     new = _remove(_state(rule_set), "p2")
-    assert dict(new.public_state["fields"]) == {"bad": None, "low": None, "good": 3}
+    assert {f["key"]: f["value"] for f in new.public_state["fields"]} == {"bad": None, "low": None, "good": 3}
     assert [a.action_type for a in new.available_actions] == ["wait"]
 
 
@@ -293,7 +295,7 @@ def test_a_failing_view_does_not_stop_a_removal() -> None:
                 "choices": {
                     "shade": {
                         **CHOICE_RULES["choices"]["shade"],
-                        "on_cancel": [{"do": "set_turn", "player": "player_id"}],
+                        "on_cancel": [{"do": "set_turn", "player": "player.id"}],
                     }
                 },
             },

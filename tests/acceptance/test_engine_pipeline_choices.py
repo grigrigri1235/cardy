@@ -32,7 +32,7 @@ def test_a_requested_choice_holds_the_turn_and_counts_the_play_once():
     state = act(state, interpreter, "ask", card_ids=["p1-1"])
     choice = state.pending_choice
     assert (choice.choice_id, choice.player_id, choice.prompt) == ("color", "p1", "Pick a color")
-    assert [(o.value, o.label) for o in choice.options] == [("a", "a"), ("b", "Bee")]
+    assert [(o.value, o.label) for o in choice.options] == [("a", "a"), ("b", "b")]
     assert state.active_player_id == "p1"
     assert state.available_actions == ()
     assert state.turn_number == 1

@@ -90,15 +90,16 @@ def json_state(
 ) -> GameState:
     play_spec: dict = {
         "label": "Play",
+        "past_tense": "played",
         "min_cards": 1,
         "max_cards": 2,
         "effects": [{"do": "move_cards"}] if effects is None else effects,
     }
     if check is not None:
-        play_spec["guards"] = [{"check": check, "message": "no"}]
+        play_spec["validate"] = [{"when": check, "error_message": "no"}]
     actions = {"play": play_spec}
     if with_pass:
-        actions["pass"] = {"label": "Pass", "counts_as_turn": False, "effects": []}
+        actions["pass"] = {"label": "Pass", "past_tense": "passed", "counts_as_turn": False, "effects": []}
     config = GameConfig(
         deck_size=12,
         initial_hand_size=2,
@@ -172,7 +173,7 @@ def test_offered_actions_are_what_the_guards_accept() -> None:
     assert [(a.action_type, a.playable_card_ids) for a in new.available_actions] == [
         ("play", ("c3",))
     ]
-    assert new.last_action.summary == "A: Play"
+    assert new.last_action.summary == "played"
 
 
 # --- remove_player --------------------------------------------------------------

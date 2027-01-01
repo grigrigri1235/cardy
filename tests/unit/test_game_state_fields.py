@@ -121,11 +121,11 @@ def test_vars_are_a_read_only_copy() -> None:
 def test_make_state_passes_public_view_and_choice_fields() -> None:
     choice = PendingChoice("pick", "player-1", "Pick one", (ChoiceOption("a", "A"),))
     actions = (AvailableAction("go", "Go"),)
-    public = {"draw_pile_count": 3, "turn_direction": -1, "fields": {"x": "y"}}
+    public = {"draw_pile_count": 3, "turn_direction": -1, "fields": [{"key": "x", "label": "X", "value": "y"}]}
     state = make_state(pending_choice=choice, available_actions=actions, public_state=public)
     assert state.pending_choice == choice
     assert state.available_actions == actions
-    assert state.public_state["fields"]["x"] == "y"
+    assert state.public_state["fields"][0] == {"key": "x", "label": "X", "value": "y"}
     assert make_state().public_state == make_state(public_state=None).public_state
 
 

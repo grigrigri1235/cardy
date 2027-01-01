@@ -22,6 +22,9 @@ DECK = [
 ]
 
 
+PAST_TENSE = {"play": "played a card", "sweep": "swept"}
+
+
 def _do(do, **args):
     return {"do": do, **args}
 
@@ -39,16 +42,16 @@ def rules_dict(*, trigger=None, on_cancel=None, wave2=False):
             "label": "Play a card",
             "min_cards": 1,
             "max_cards": 1,
-            "guards": [
-                {"check": "card.shape != 'star'", "error": "INVALID_CARD", "message": "stars stay"},
-                {"check": "vars.locked == false", "message": "the game is locked"},
+            "validate": [
+                {"when": "card.shape != 'star'", "error_type": "invalid_card", "error_message": "stars stay"},
+                {"when": "vars.locked == false", "error_message": "the game is locked"},
             ],
             "effects": [move],
         },
         "pair": {
             "min_cards": 2,
             "max_cards": 2,
-            "guards": [{"check": "all_equal(cards, 'shape')", "message": "same shape"}],
+            "validate": [{"when": "all_equal(cards, 'shape')", "error_message": "same shape"}],
             "effects": [move],
         },
         "step": {"effects": []},
@@ -62,7 +65,7 @@ def rules_dict(*, trigger=None, on_cancel=None, wave2=False):
             "params_schema": {
                 "count": {"type": "integer", "required": False, "default": 1, "min": 1}
             },
-            "effects": [_do("advance_turn", count="params.count")],
+            "effects": [_do("advance_turn", steps="params.count")],
         },
         "mark": {
             "params_schema": {"who": {"type": "string"}},
@@ -70,9 +73,9 @@ def rules_dict(*, trigger=None, on_cancel=None, wave2=False):
         },
         "pass": {
             "counts_as_turn": False,
-            "effects": [_do("add_player_tag", player="player_id", tag="passed")],
+            "effects": [_do("add_player_tag", player="player.id", tag="passed")],
         },
-        "claim": {"effects": [_var("holder", "player_id")]},
+        "claim": {"effects": [_var("holder", "player.id")]},
         "lock": {"effects": [_var("locked", True)]},
         "win_and_jump": {
             "min_cards": 1,
@@ -88,9 +91,9 @@ def rules_dict(*, trigger=None, on_cancel=None, wave2=False):
         "boom": {
             "min_cards": 1,
             "max_cards": 1,
-            "effects": [move, _var("holder", "player_id"), unknown],
+            "effects": [move, _var("holder", "player.id"), unknown],
         },
-        "broken": {"guards": [{"check": "vars.word < 1", "message": "never"}], "effects": []},
+        "broken": {"validate": [{"when": "vars.word < 1", "error_message": "never"}], "effects": []},
     }
     if wave2:
         actions["turn_back"] = {"effects": [_do("reverse_direction")]}
@@ -106,11 +109,13 @@ def rules_dict(*, trigger=None, on_cancel=None, wave2=False):
                 _do("repeat_turn"),
             ],
         }
-        actions["draw"] = {"effects": [_do("draw_cards", player="player_id")]}
+        actions["draw"] = {"effects": [_do("draw_cards", player="player.id")]}
         actions["churn"] = {"effects": [_do("recycle_pile", **{"from": "table", "to": "deck"})]}
         actions["churn_fail"] = {"effects": [_do("recycle_pile", **{"from": "table", "to": "deck"}), unknown]}
+    for name, spec in actions.items():
+        spec["past_tense"] = PAST_TENSE.get(name, f"did {name}")
     return {
-        "vars": {
+        "initial_vars": {
             "holder": None,
             "locked": False,
             "word": "text",
@@ -119,18 +124,18 @@ def rules_dict(*, trigger=None, on_cancel=None, wave2=False):
             "cancelled_by": None,
             "active_at_cancel": None,
         },
-        "turn": {"skip_tagged": "out"},
+        "turn_order": {"skip_tagged": "out"},
         "actions": actions,
         "choices": {
             "color": {
                 "prompt": "Pick a color",
-                "options": [{"value": "a"}, {"value": "b", "label": "Bee"}],
-                "effects": [_var("picked", "option")],
+                "options": ["a", "b"],
+                "on_resolve": [_var("picked", "choice")],
                 "on_cancel": on_cancel
                 if on_cancel is not None
                 else [
                     _var("picked", "'cancelled'"),
-                    _var("cancelled_by", "player_id"),
+                    _var("cancelled_by", "player.id"),
                     _var("active_at_cancel", "active_player_id"),
                 ],
             }
@@ -140,11 +145,11 @@ def rules_dict(*, trigger=None, on_cancel=None, wave2=False):
             if trigger is not None
             else [_var("gone", "removed_player_id")]
         },
-        "public_state_view": {
-            "holder": "player_name(vars.holder)",
-            "active": "active_player_id",
-            "top": "top_card.shape",
-        },
+        "public_state_view": [
+            {"key": "holder", "label": "Holder", "value": "player_name(vars.holder)"},
+            {"key": "active", "label": "Turn", "value": "active_player_id"},
+            {"key": "top", "label": "Top", "value": "top_card.shape"},
+        ],
     }
 
 
@@ -161,6 +166,11 @@ def make_config(*, max_turns=None, **rule_options):
             "rules": rules_dict(**rule_options),
         }
     )
+
+
+def fields(state):
+    """The public fields of *state* as ``{key: value}``."""
+    return {f["key"]: f["value"] for f in state.public_state["fields"]}
 
 
 def card(card_id, shape="circle", size="1"):
@@ -202,7 +212,7 @@ def with_choice(state, chooser):
         "color",
         chooser,
         "Pick a color",
-        (ChoiceOption("a", "a"), ChoiceOption("b", "Bee")),
+        (ChoiceOption("a", "a"), ChoiceOption("b", "b")),
     )
     return replace(state, pending_choice=choice, active_player_id=chooser, available_actions=())
 

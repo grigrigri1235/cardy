@@ -22,7 +22,7 @@ from cardy.contracts import (
 from cardy.engine.model import Card, Player, make_state
 from tests.doubles.fake_engine import FakeGameEngine
 
-PUBLIC_STATE = {"draw_pile_count": None, "turn_direction": 1, "fields": {}}
+PUBLIC_STATE = {"draw_pile_count": None, "turn_direction": 1, "fields": ()}
 SCHEMA = {"n": {"type": "option", "options": [{"value": "a", "label": "A"}]}}
 
 
@@ -35,6 +35,7 @@ def test_available_action_defaults_and_frozen() -> None:
     assert action.playable_card_ids == ()
     assert (action.min_cards, action.max_cards) == (0, 0)
     assert dict(action.params_schema) == {}
+    assert (action.kind, action.style) == ("simple", "secondary")
     with pytest.raises(dataclasses.FrozenInstanceError):
         action.label = "x"  # type: ignore[misc]
 
@@ -113,7 +114,7 @@ FAKE_ACTIONS = (
 )
 def test_state_defaults_satisfy_protocols(state, actions) -> None:
     assert isinstance(state, GameStateProtocol)
-    assert dict(state.public_state, fields=dict(state.public_state["fields"])) == PUBLIC_STATE
+    assert dict(state.public_state) == PUBLIC_STATE
     with pytest.raises(TypeError):
         state.public_state["turn_direction"] = -1  # type: ignore[index]
     assert state.available_actions == actions

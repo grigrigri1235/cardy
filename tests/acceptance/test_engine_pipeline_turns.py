@@ -13,6 +13,7 @@ from cardy.engine import rules as engine_rules
 from cardy.engine.model import with_hand
 
 from tests.acceptance.engine_pipeline_support import (
+    fields,
     NAMES,
     act,
     hand_of,
@@ -89,7 +90,7 @@ def test_answering_a_choice_runs_its_effects_without_counting_a_turn():
     assert state.pending_choice is None
     assert state.active_player_id == "p3", "advance 1 from the chooser"
     assert state.turn_number == 0
-    assert state.last_action.summary == "Ben: Bee"
+    assert state.last_action.summary == "chose b"
     assert state.available_actions
 
 
@@ -126,7 +127,7 @@ def test_playing_the_last_card_wins_before_any_turn_plan():
     state = act(state, interpreter, "win_and_jump", card_ids=["p1-1"], to="p3")
     _assert_over(state, "p1", "empty_hand")
     assert state.turn_number == 1, "the winning action is counted"
-    assert state.public_state["fields"]["active"] is None, "public_state is refreshed"
+    assert fields(state)["active"] is None, "public_state is refreshed"
     with pytest.raises(InvalidActionError):
         engine_rules.handle_action(state, GameAction("p3", "step", {}), interpreter)
 

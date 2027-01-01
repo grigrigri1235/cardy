@@ -49,7 +49,8 @@ def _next(client, wanted):
 @contextmanager
 def _game(tmp_path, effects, *, guards=(), cards=1):
     """Yield (actor, other, actor's hand, other's hand) just after the deal."""
-    play = {"min_cards": cards, "max_cards": cards, "guards": list(guards), "effects": effects}
+    play = {"min_cards": cards, "max_cards": cards, "validate": list(guards), "effects": effects}
+    play["past_tense"] = "played"
     config = {
         "game_name": "hidden-cards",
         "deck_size": len(DECK),
@@ -59,7 +60,7 @@ def _game(tmp_path, effects, *, guards=(), cards=1):
         "shuffle_seed": 7,
         "deck": DECK,
         "rules": {
-            "vars": {"secret": SECRET, "pin": PIN, "stash": None},
+            "initial_vars": {"secret": SECRET, "pin": PIN, "stash": None},
             "actions": {"play": play},
         },
     }
@@ -170,7 +171,7 @@ def test_error_from_a_broken_effect_shows_no_hidden_value(tmp_path, effects):
 
 @pytest.mark.parametrize("check", BROKEN_GUARDS.values(), ids=BROKEN_GUARDS)
 def test_error_from_a_broken_guard_shows_no_hidden_value(tmp_path, check):
-    _check_rule_error(tmp_path, [_do("move_cards")], [{"check": check, "message": "no"}])
+    _check_rule_error(tmp_path, [_do("move_cards")], [{"when": check, "error_message": "no"}])
 
 
 def test_error_for_naming_another_players_card_does_not_describe_it(tmp_path):

@@ -450,7 +450,7 @@ def test_remove_player_draws_from_the_rng_of_this_game(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rule_set = {
-        "actions": {"wait": {"effects": []}},
+        "actions": {"wait": {"past_tense": "waited", "effects": []}},
         "triggers": {"on_player_removed": [{"do": "advance_turn"}]},
     }
     seen: list[object] = []

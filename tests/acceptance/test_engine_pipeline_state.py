@@ -23,6 +23,7 @@ from cardy.engine import rules as engine_rules
 from cardy.engine.model import make_state, with_hand
 
 from tests.acceptance.engine_pipeline_support import (
+    fields,
     NAMES,
     act,
     hand_ids,
@@ -44,7 +45,7 @@ def test_make_state_defaults_for_the_new_fields():
     assert state.available_actions == ()
     assert state.public_state["draw_pile_count"] is None
     assert state.public_state["turn_direction"] == 1
-    assert dict(state.public_state["fields"]) == {}
+    assert state.public_state["fields"] == ()
     assert all(p.tags == () for p in state.players)
     assert state.game_name == state.config.game_name
     assert state.card_display == state.config.card_display
@@ -64,7 +65,7 @@ def test_start_game_fills_the_new_fields():
     assert all(p.tags == () for p in state.players)
     assert set(state.public_state) == {"draw_pile_count", "turn_direction", "fields"}
     assert state.public_state["draw_pile_count"] is None, "rules never use the draw pile"
-    assert dict(state.public_state["fields"]) == {"holder": None, "active": "p1", "top": None}
+    assert fields(state) == {"holder": None, "active": "p1", "top": None}
     assert "step" in [a.action_type for a in state.available_actions]
 
 
@@ -75,7 +76,7 @@ def test_vars_and_public_state_are_read_only():
     with pytest.raises(TypeError):
         state.public_state["turn_direction"] = -1
     with pytest.raises(TypeError):
-        state.public_state["fields"]["active"] = "p2"
+        state.public_state["fields"][1]["value"] = "p2"
 
 
 def test_new_state_survives_deepcopy_and_pickle():
@@ -88,9 +89,9 @@ def test_new_state_survives_deepcopy_and_pickle():
 def test_public_state_is_computed_after_the_turn_has_moved():
     state, interpreter = new_game()
     state = act(state, interpreter, "claim")
-    assert dict(state.public_state["fields"]) == {"holder": "Ann", "active": "p2", "top": None}
+    assert fields(state) == {"holder": "Ann", "active": "p2", "top": None}
     state = act(state, interpreter, "play", card_ids=["p2-2"])
-    assert state.public_state["fields"]["top"] == "square"
+    assert fields(state)["top"] == "square"
     assert state.vars["holder"] == "p1"
 
 
@@ -107,7 +108,8 @@ def test_available_actions_are_for_the_new_active_player():
     assert (play.label, play.min_cards, play.max_cards) == ("Play a card", 1, 1)
     assert list(play.playable_card_ids) == ["p2-1", "p2-3"], "the star fails its guard"
     assert list(offered["pair"].playable_card_ids) == ["p2-1", "p2-2", "p2-3"]
-    assert offered["step"].label == "step"
+    assert offered["step"].label == "Step"
+    assert offered["pair"].label == "Pair Cards"
     assert set(offered["jump"].params_schema) == {"to"}
 
 
@@ -127,12 +129,12 @@ def test_last_action_records_label_cards_and_payload():
     last = state.last_action
     assert (last.player_id, last.username, last.action_type) == ("p1", "Ann", "sweep")
     assert [c.card_id for c in last.cards] == ["p1-2"], "snapshot taken before the effects"
-    assert last.summary == "Ann: sweep"
+    assert last.summary == "swept"
     assert list(last.details["card_ids"]) == ["p1-2"]
     with pytest.raises(TypeError):
         last.details["card_ids"] = []
     state = act(state, interpreter, "play", card_ids=["p2-1"])
-    assert state.last_action.summary == "Ben: Play a card"
+    assert state.last_action.summary == "played a card"
 
 
 def test_pass_tags_the_player_as_passed():
@@ -171,7 +173,7 @@ def test_a_passed_in_interpreter_wins_over_the_config_rules():
 
 
 def replace_rules_with_only(action):
-    return replace(make_config(), rules={"actions": {action: {"effects": []}}})
+    return replace(make_config(), rules={"actions": {action: {"past_tense": "nodded", "effects": []}}})
 
 
 def test_sample_config_plays_through_the_default_ruleset():
@@ -179,7 +181,7 @@ def test_sample_config_plays_through_the_default_ruleset():
     state = engine.start_game(NAMES[:2])
     offered = state.available_actions
     assert [(a.action_type, a.label, a.min_cards, a.max_cards) for a in offered] == [
-        ("play", "Play", 1, 1)
+        ("play", "Play Card", 1, 1)
     ]
     cards = hand_ids(state, "p1")
     for action in (
