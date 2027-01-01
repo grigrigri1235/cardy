@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from cardy.contracts.engine import freeze_custom_state
+from cardy.contracts.engine import ChoiceOption, PendingChoice, freeze_custom_state
 from cardy.engine.model import Card, Deck, Hand, Table
 
 if TYPE_CHECKING:
@@ -248,6 +248,51 @@ def _advance_turn(run: BlockRun) -> None:
     run.plan = TurnPlan("advance", count, skip_tagged)
 
 
+def _skip_turns(run: BlockRun) -> None:
+    count = _at_least(run, "count", 1)
+    plan = run.plan
+    if plan is not None and plan.mode == "advance":
+        run.plan = replace(plan, steps=plan.steps + count)
+    else:
+        skip_tagged = run.rules.get("turn", {}).get("skip_tagged")
+        run.plan = TurnPlan("advance", 1 + count, skip_tagged)
+
+
+def _reverse_direction(run: BlockRun) -> None:
+    run.state = replace(run.state, turn_direction=-run.state.turn_direction)
+
+
+# --- choices ------------------------------------------------------------------
+# A requested choice is stored in ``state.pending_choice``. The engine drops it
+# if the game ends, and otherwise hands the turn to the chooser.
+
+
+def _request_choice(run: BlockRun) -> None:
+    choice_id = run.name("choice_id")
+    choice = run.rules.get("choices", {}).get(choice_id)
+    if choice is None:
+        raise run.fail(f"unknown choice '{choice_id}'", "choice_id")
+    if run.state.pending_choice is not None:
+        raise run.fail("a choice is already requested", "choice_id")
+    player_id = run.state.players[run.player_index()].player_id
+    options = tuple(
+        ChoiceOption(
+            option["value"],
+            option.get("label", option["value"]),
+            option.get("accent_hex"),
+        )
+        for option in choice["options"]
+    )
+    run.state = replace(
+        run.state,
+        pending_choice=PendingChoice(choice_id, player_id, choice["prompt"], options),
+    )
+
+
+def _clear_choice(run: BlockRun) -> None:
+    run.state = replace(run.state, pending_choice=None)
+
+
 _PLAYER = Argument("expr", required=True, result="string")
 _TAG = Argument("name", required=True)
 _PILES = ("hand", "table", "deck")
@@ -326,6 +371,21 @@ PRIMITIVE_REGISTRY: Mapping[str, Primitive] = MappingProxyType(
                 "keep_top": _KEEP_TOP,
                 "shuffle": Argument("bool", default=True),
             },
+        ),
+        "skip_turns": Primitive(
+            _skip_turns, {"count": _COUNT}, places=frozenset({"actions", "choices"})
+        ),
+        "reverse_direction": Primitive(_reverse_direction),
+        "request_choice": Primitive(
+            _request_choice,
+            {
+                "choice_id": Argument("name", required=True, declared_in="choices"),
+                "player": Argument("expr", default="player_id", result="string"),
+            },
+            places=frozenset({"actions", "choices"}),
+        ),
+        "clear_choice": Primitive(
+            _clear_choice, places=frozenset({"actions", "choices"})
         ),
     }
 )
