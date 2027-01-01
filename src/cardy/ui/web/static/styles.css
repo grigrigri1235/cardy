@@ -425,7 +425,7 @@ main {
 .card.has-badge .card-center:not(.is-long, .is-xlong) { font-size: 1.4rem; }
 
 .card.unplayable {
-  filter: grayscale(0.6) brightness(0.65);
+  filter: saturate(1.3) brightness(0.75);
 }
 
 .card.selected {

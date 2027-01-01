@@ -41,3 +41,9 @@ def test_zones_cover_the_four_layouts_and_reduced_motion():
     css = source("styles.css")
     assert "@keyframes slapDown" in css
     assert "prefers-reduced-motion: reduce" in css
+
+
+def test_unplayable_cards_keep_their_colour():
+    rule = re.search(r"\.card\.unplayable \{(.*?)\}", source("styles.css"), re.S).group(1)
+    assert "brightness" in rule
+    assert "grayscale" not in rule
