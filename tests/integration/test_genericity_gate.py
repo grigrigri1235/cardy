@@ -2,11 +2,15 @@
 
 One driver plays every game. It knows no game: it reads only the holder's
 serialized ``STATE_UPDATE`` payload and picks the first thing the server offers.
+The games are played both in one process and over real TCP.
 """
 
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +19,20 @@ import pytest
 from cardy.contracts import GameAction, GamePhase
 from cardy.contracts.config import GameConfig
 from cardy.engine.adapter import make_engine
+from cardy.networking import CardyClient
 from cardy.networking.serializer import serialize_state_for_player
+from cardy.networking.shutdown import ShutdownMode
+from cardy.protocol.messages import MessageType, WireMessage
+from cardy.ui.start_screen import host_game, join_game
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 MAX_ACTIONS = 5000
 SEED = 7
+TCP_PLAYERS = 3
+NAMES = ["Hana", "Omar", "Noa", "Dan"]
+_TIMEOUT = 15.0
+
+States = dict[str, dict[str, Any]]
 
 # requirements-b.md, section 4.2
 STATE_KEYS = {
@@ -169,6 +182,94 @@ def _load(game: str) -> GameConfig:
     return GameConfig.from_dict(data)
 
 
+def next_message(client: CardyClient, *wanted: MessageType) -> WireMessage:
+    """Wait for one of *wanted*; an unexpected ERROR fails the test."""
+    deadline = time.monotonic() + _TIMEOUT
+    while time.monotonic() < deadline:
+        msg = client.receive(timeout=max(0.05, deadline - time.monotonic()))
+        if msg is None:
+            continue
+        if msg.type in wanted:
+            return msg
+        if msg.type is MessageType.ERROR:
+            raise AssertionError(f"Unexpected ERROR for {client.username!r}: {msg.payload}")
+    raise AssertionError(f"Timed out waiting for {wanted} on {client.username!r}.")
+
+
+class Table:
+    """The connected clients and the last payload each one received."""
+
+    def __init__(self, clients: dict[str, CardyClient]) -> None:
+        self.clients = clients
+        self.states: States = {}
+        self.over: dict[str, Any] | None = None
+
+    @property
+    def public(self) -> dict[str, Any]:
+        return next(iter(self.states.values()))
+
+    @property
+    def holder(self) -> str:
+        return self.public["active_player_id"]
+
+    @property
+    def seats(self) -> list[str]:
+        return [p["player_id"] for p in self.public["players"]]
+
+    def receive(self) -> None:
+        replies = {
+            pid: next_message(c, MessageType.STATE_UPDATE, MessageType.GAME_OVER)
+            for pid, c in self.clients.items()
+        }
+        kinds = {m.type for m in replies.values()}
+        assert len(kinds) == 1, f"clients got different message types: {kinds}"
+        if kinds == {MessageType.GAME_OVER}:
+            self.over = next(iter(replies.values())).payload
+            assert all(m.payload == self.over for m in replies.values()), (
+                f"clients saw different endings: {replies}"
+            )
+        else:
+            self.states = {pid: m.payload for pid, m in replies.items()}
+            for payload in self.states.values():
+                check_schema(payload)
+
+    def move(self) -> tuple[str, str, dict[str, Any]]:
+        """Let the holder make the first offered move; return what was sent."""
+        actor = self.holder
+        action_type, data = pick_move(self.states[actor])
+        self.clients[actor].send_action(action_type, data)
+        self.receive()
+        return actor, action_type, data
+
+
+@contextmanager
+def tcp_table(path: Path, players: int) -> Iterator[Table]:
+    """A real server on a free port and real clients, with the game started."""
+    host = host_game(
+        path,
+        NAMES[0],
+        engine_factory=make_engine,
+        shutdown_mode=ShutdownMode.KEEP_OPEN,
+        socket_timeout=0.05,
+    )
+    clients = [host.client]
+    try:
+        for name in NAMES[1:players]:
+            clients.append(join_game(host.host, host.port, name).client)
+        for c in clients:
+            while len(next_message(c, MessageType.LOBBY_UPDATE).payload["players"]) != players:
+                pass
+        table = Table({c.player_id: c for c in clients})
+        host.client.send_start_game()
+        table.receive()
+        yield table
+    finally:
+        for c in clients:
+            c.close()
+        if host.server is not None:
+            host.server.stop()
+
+
 @pytest.mark.parametrize("players", [2, 3, 4])
 @pytest.mark.parametrize("game", ["sample", "president", "taki", "synthetic"])
 def test_game_runs_to_finished_on_the_generic_stack(game: str, players: int) -> None:
@@ -192,3 +293,21 @@ def test_game_runs_to_finished_on_the_generic_stack(game: str, players: int) -> 
     final = engine.get_state()
     assert final.phase is GamePhase.FINISHED, f"{game} not FINISHED in {MAX_ACTIONS} actions"
     assert final.end_reason in {"empty_hand", "max_turns"}
+
+
+@pytest.mark.parametrize("game", ["sample", "president", "taki", "synthetic"])
+def test_game_runs_to_finished_over_real_tcp(tmp_path: Path, game: str) -> None:
+    config = _load(game)
+    path = tmp_path / f"{game}.json"
+    path.write_text(json.dumps(config.to_dict()), encoding="utf-8")
+    with tcp_table(path, TCP_PLAYERS) as table:
+        assert len(table.clients) == TCP_PLAYERS
+        for _ in range(MAX_ACTIONS):
+            for payload in table.states.values():
+                assert payload["game_name"] == config.game_name
+            table.move()
+            if table.over is not None:
+                break
+        assert table.over is not None, f"{game} not FINISHED in {MAX_ACTIONS} actions"
+        assert table.over["phase"] == "FINISHED"
+        assert table.over["reason"] in {"empty_hand", "max_turns"}

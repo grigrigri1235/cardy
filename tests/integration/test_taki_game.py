@@ -1,7 +1,7 @@
 """Taki Core end to end over real TCP: real server, real clients (#151).
 
-The players know no game. Every move comes from ``pick_move``, which takes the
-first thing the server offers. Only the assertions know the Taki rules. Where a
+The players know no game. Every move is the first thing the server offers (see
+``test_genericity_gate.py``). Only the assertions know the Taki rules. Where a
 situation depends on the shuffle, fixed seeds are tried until it shows up.
 Small decks are built in a copy of ``configs/taki.json``; ``rules`` is never
 changed.
@@ -10,7 +10,6 @@ changed.
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,76 +19,11 @@ import pytest
 
 from cardy.contracts.config import GameConfig
 from cardy.engine.adapter import make_engine
-from cardy.networking import CardyClient
-from cardy.networking.shutdown import ShutdownMode
-from cardy.protocol.messages import MessageType, WireMessage
-from cardy.ui.start_screen import host_game, join_game
-from tests.integration.test_genericity_gate import check_schema, pick_move
+from tests.integration.test_genericity_gate import Table, tcp_table
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "taki.json"
-NAMES = ["Hana", "Omar", "Noa", "Dan"]
 SEEDS = range(1, 21)
 MAX_MOVES = 1000
-_TIMEOUT = 5.0
-
-States = dict[str, dict[str, Any]]
-
-
-def _next(client: CardyClient, *wanted: MessageType) -> WireMessage:
-    """Wait for one of *wanted*; an unexpected ERROR fails the test."""
-    deadline = time.monotonic() + _TIMEOUT
-    while time.monotonic() < deadline:
-        msg = client.receive(timeout=max(0.05, deadline - time.monotonic()))
-        if msg is None:
-            continue
-        if msg.type in wanted:
-            return msg
-        if msg.type is MessageType.ERROR:
-            raise AssertionError(f"Unexpected ERROR for {client.username!r}: {msg.payload}")
-    raise AssertionError(f"Timed out waiting for {wanted} on {client.username!r}.")
-
-
-class Table:
-    """The connected clients and the last payload each one received."""
-
-    def __init__(self, clients: dict[str, CardyClient]) -> None:
-        self.clients = clients
-        self.states: States = {}
-        self.over: dict[str, Any] | None = None
-
-    @property
-    def public(self) -> dict[str, Any]:
-        return next(iter(self.states.values()))
-
-    @property
-    def holder(self) -> str:
-        return self.public["active_player_id"]
-
-    @property
-    def seats(self) -> list[str]:
-        return [p["player_id"] for p in self.public["players"]]
-
-    def receive(self) -> None:
-        replies = {
-            pid: _next(c, MessageType.STATE_UPDATE, MessageType.GAME_OVER)
-            for pid, c in self.clients.items()
-        }
-        kinds = {m.type for m in replies.values()}
-        assert len(kinds) == 1, f"clients got different message types: {kinds}"
-        if kinds == {MessageType.GAME_OVER}:
-            self.over = next(iter(replies.values())).payload
-        else:
-            self.states = {pid: m.payload for pid, m in replies.items()}
-            for payload in self.states.values():
-                check_schema(payload)
-
-    def move(self) -> tuple[str, str, dict[str, Any]]:
-        """Let the holder make the first offered move; return what was sent."""
-        actor = self.holder
-        action_type, data = pick_move(self.states[actor])
-        self.clients[actor].send_action(action_type, data)
-        self.receive()
-        return actor, action_type, data
 
 
 @contextmanager
@@ -101,29 +35,8 @@ def seated(tmp_path: Path, players: int, seed: int, **changes: Any) -> Iterator[
     data["deck_size"] = len(data["deck"])
     path = tmp_path / "taki.json"
     path.write_text(json.dumps(data), encoding="utf-8")
-    host = host_game(
-        path,
-        NAMES[0],
-        engine_factory=make_engine,
-        shutdown_mode=ShutdownMode.KEEP_OPEN,
-        socket_timeout=0.05,
-    )
-    clients = [host.client]
-    try:
-        for name in NAMES[1:players]:
-            clients.append(join_game(host.host, host.port, name).client)
-        for c in clients:
-            while len(_next(c, MessageType.LOBBY_UPDATE).payload["players"]) != players:
-                pass
-        table = Table({c.player_id: c for c in clients})
-        host.client.send_start_game()
-        table.receive()
+    with tcp_table(path, players) as table:
         yield table
-    finally:
-        for c in clients:
-            c.close()
-        if host.server is not None:
-            host.server.stop()
 
 
 def _hand_ids(payload: dict[str, Any]) -> list[str]:
