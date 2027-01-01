@@ -202,3 +202,12 @@ def test_a_config_without_rules_uses_the_default_ruleset():
     effects = interpreter.rules["actions"]["play"]["effects"]
     result = interpreter.run(effects, state, names={"player_id": "p1", "cards": (CARDS[0],)})
     assert result.state.table.top_card == CARDS[0]
+
+
+@pytest.mark.parametrize("player", ["last(players)", "hand"])
+def test_an_unknown_player_error_never_shows_the_value(player):
+    with pytest.raises(EffectError) as caught:
+        run(do("add_player_tag", player=player, tag="t"))
+    message = str(caught.value)
+    assert "unknown player" in message and "[0].player" in message
+    assert not any(secret in message for secret in ("Bo", "p2", "Card", "c1"))
