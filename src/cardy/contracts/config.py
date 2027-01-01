@@ -10,6 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from cardy.contracts.engine import freeze_custom_state
 from cardy.contracts.errors import InvalidConfigError
 
 _REQUIRED_INT_FIELDS = (
@@ -43,6 +44,7 @@ _KNOWN_FIELDS = frozenset(
         "shuffle_seed",
         "deck",
         "hooks",
+        "rules",
     )
 )
 
@@ -120,6 +122,25 @@ def _normalize_deck(value: Any) -> tuple[Mapping[str, str], ...] | None:
     return tuple(cards)
 
 
+def _normalize_object(value: Any, field_name: str) -> Mapping[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise InvalidConfigError(
+            f"Config field '{field_name}' must be an object or null, got {type(value).__name__}."
+        )
+    return freeze_custom_state(value)
+
+
+def _thaw(value: Any) -> Any:
+    """Return plain dicts and lists for a deep-frozen JSON value."""
+    if isinstance(value, Mapping):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(item) for item in value]
+    return value
+
+
 def _validate_optional_int(value: Any, field_name: str) -> int | None:
     if value is None:
         return None
@@ -150,7 +171,8 @@ class GameConfig:
     blank cards. ``hooks`` optionally maps a hook name from ``HOOK_NAMES`` to
     a ``"module.path:callable"`` string, e.g.
     ``{"validate_action": "cardy.games.president:validate_action"}``.
-    Only the string syntax is checked here.
+    Only the string syntax is checked here. ``rules`` is an optional object
+    that is only frozen here; the rule interpreter validates its content.
     """
 
     deck_size: int
@@ -163,6 +185,7 @@ class GameConfig:
     shuffle_seed: int | None = None
     deck: tuple[Mapping[str, str], ...] | None = field(default=None, hash=False)
     hooks: Mapping[str, str] | None = field(default=None, hash=False)
+    rules: Mapping[str, Any] | None = field(default=None, hash=False)
 
     def __reduce__(self) -> tuple[Any, ...]:
         # mappingproxy cannot be pickled or deep-copied; rebuild from plain containers.
@@ -171,6 +194,7 @@ class GameConfig:
             values["deck"] = [dict(card) for card in self.deck]
         if self.hooks is not None:
             values["hooks"] = dict(self.hooks)
+        values["rules"] = _thaw(self.rules)
         return (_rebuild_config, (values,))
 
     def __post_init__(self) -> None:
@@ -225,6 +249,7 @@ class GameConfig:
 
         object.__setattr__(self, "deck", _normalize_deck(self.deck))
         object.__setattr__(self, "hooks", _normalize_hooks(self.hooks))
+        object.__setattr__(self, "rules", _normalize_object(self.rules, "rules"))
 
         if self.deck is not None and len(self.deck) != self.deck_size:
             raise InvalidConfigError(
@@ -264,6 +289,7 @@ class GameConfig:
             shuffle_seed=data.get("shuffle_seed"),
             deck=data.get("deck"),
             hooks=data.get("hooks"),
+            rules=data.get("rules"),
         )
 
     @classmethod
@@ -306,6 +332,8 @@ class GameConfig:
             data["deck"] = [dict(card) for card in self.deck]
         if self.hooks is not None:
             data["hooks"] = dict(self.hooks)
+        if self.rules is not None:
+            data["rules"] = _thaw(self.rules)
         return data
 
 
