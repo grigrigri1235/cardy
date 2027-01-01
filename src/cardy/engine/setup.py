@@ -91,6 +91,8 @@ def start_game(
     - an empty ``table``
     - ``active_player_id`` = the first player's id
     - ``winner_id = None``, ``turn_number = 0``, ``end_reason = None``
+    - ``vars``: the start values from ``config.rules["vars"]``
+    - ``turn_direction = 1``, no player tags and no open choice
     """
     if not isinstance(state, GameState):
         raise TypeError(f"state must be a GameState, got {type(state).__name__}.")
@@ -164,6 +166,8 @@ def start_game(
         winner_id=None,
         turn_number=0,
         end_reason=None,
+        vars=(state.config.rules or {}).get("vars", {}),
+        turn_direction=1,
     )
 
 
