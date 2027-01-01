@@ -172,7 +172,7 @@ On your turn the prompt accepts:
 - `pass`;
 - `q` to quit.
 
-An illegal move prints an error such as `[ERROR:INVALID_ACTION] Cannot pass on empty table.` and you are asked again.
+An illegal move prints an error and you are asked again. For example, if the top card is a 6 and you pick a 5 while you hold another card you could play, you see `[ERROR:INVALID_CARD] Must beat/match top card or play 2.`
 
 ### What the screen shows
 
@@ -350,6 +350,7 @@ Each action has these keys:
 | `style` | `primary` or `secondary`. Default: `primary` for `card_selection`, else `secondary`. |
 | `min_cards`, `max_cards` | How many cards to pick. Default: 0. |
 | `validate` | Conditions, checked in order: `when` (must be true), `error_message`, and `error_type` (`invalid_card` or `invalid_action`, the default). |
+| `params_schema` | Extra values the player gives with the action, as `{name: {...}}`. Each needs a `type` (`string`, `integer`, `boolean` or `option`) and can have `label`, `required` (default: `true`) and `default`. An `integer` can have `min` and `max`. An `option` needs `options`, a list of `{"value": ..., "label": ...}`. `validate` and `effects` read a value as `params.name`. The name `card_ids` is not allowed. |
 | `counts_as_turn` | `false` leaves the action out of `max_turns`. Default: `true`. |
 
 The effects are `move_cards`, `clear_pile`, `draw_cards`, `recycle_pile`, `deal_to_pile`, `set_var`, `add_player_tag`, `remove_player_tag`, `clear_all_player_tags`, `repeat_turn`, `set_turn`, `advance_turn`, `skip_turns`, `reverse_direction`, `request_choice` and `clear_choice`. An effect can have an `if` beside `do`, or be `{"if": ..., "then": [...], "else": [...]}`. The shipped configs are examples.
