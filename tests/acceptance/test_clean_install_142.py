@@ -23,10 +23,7 @@ CONFIGS = ["sample.json", "president.json"]
 # --- 142-1 ------------------------------------------------------------------
 
 
-def test_zero_leak_allowlist_is_empty() -> None:
-    from tests.unit.test_zero_leak_audit import ALLOWLIST
-
-    assert ALLOWLIST == {}
+# Since #152 the audit has no allowlist: tests/unit/test_zero_leak_audit.py covers this.
 
 
 # --- 142-2: a fresh environment without the web packages --------------------
