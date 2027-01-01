@@ -186,3 +186,9 @@ def test_round_trip_with_deck_and_rules() -> None:
 def test_blank_round_trip_unchanged() -> None:
     cfg = GameConfig.from_dict(_base())
     assert GameConfig.from_dict(cfg.to_dict()) == cfg
+
+
+def test_rule_module_field_of_the_old_path_is_rejected_as_unknown() -> None:
+    name = "ho" + "oks"
+    with pytest.raises(InvalidConfigError, match=rf"Unknown config field\(s\): {name}"):
+        GameConfig.from_dict(_base(**{name: {}}))
