@@ -1,0 +1,23 @@
+{ "game_name":"president", "deck_size":52, "initial_hand_size":13, "min_players":2, "max_players":4,
+  "deck":{ "groups":[{ "cartesian":{ "suit":["clubs","diamonds","hearts","spades"],
+    "rank":["2","3","4","5","6","7","8","9","10","J","Q","K","A"] }, "copies":1 }] },
+  "rules": {
+    "orderings":{ "ranks":["3","4","5","6","7","8","9","10","J","Q","K","A"] },
+    "initial_vars":{ "holder_id":null }, "turn_order":{ "skip_tagged":"passed" },
+    "actions": {
+      "play":{ "kind":"card_selection", "style":"primary", "min_cards":1, "max_cards":1, "past_tense":"played",
+        "validate":[{"when":"card.rank == '2' or in_ordering('ranks', card.rank)", "error_type":"invalid_card", "error_message":"Unknown rank."},
+          {"when":"top_card == null or card.rank == '2' or order_index('ranks', card.rank) >= order_index('ranks', top_card.rank)", "error_type":"invalid_card", "error_message":"Must beat/match top card or play 2."}],
+        "effects":[{"do":"move_cards","to":"table"},{"do":"set_var","name":"holder_id","value":"player.id"},
+          {"if":"card.rank == '2'","then":[{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"},{"do":"repeat_turn"}]}] },
+      "pass":{ "kind":"simple", "label":"Pass", "style":"secondary", "counts_as_turn":false, "past_tense":"passed",
+        "validate":[{"when":"top_card != null","error_type":"invalid_action","error_message":"Cannot pass on empty table."}],
+        "effects":[{"do":"add_player_tag","player":"player.id","tag":"passed"},
+          {"if":"player_exists(vars.holder_id) and count(without(players_without_tag('passed'), vars.holder_id)) == 0",
+           "then":[{"do":"set_turn","player":"vars.holder_id"},{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"}],
+           "else":[{"if":"not player_exists(vars.holder_id) and count(players_without_tag('passed')) <= 1",
+             "then":[{"do":"set_turn","player":"first(players_without_tag('passed')) ?? next_player_id(player.id)"},{"do":"clear_pile","pile":"table"},{"do":"clear_all_player_tags","tag":"passed"},{"do":"set_var","name":"holder_id","value":"null"}]}]}] }
+    },
+    "triggers":{ "on_player_removed":[/* null holder_id if left; inline 4-line reset; skip tagged active */] },
+    "public_state_view":[{ "key":"round_holder", "label":"Round Holder", "value":"player_name(vars.holder_id)" }]
+  } }
