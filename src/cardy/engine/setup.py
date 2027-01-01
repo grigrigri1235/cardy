@@ -95,10 +95,10 @@ def start_game(
     - an empty ``table``
     - ``active_player_id`` = the first player's id
     - ``winner_id = None``, ``turn_number = 0``, ``end_reason = None``
-    - ``vars``: the start values from the rules of the interpreter
+    - ``vars``: the ``initial_vars`` of the rules of the interpreter
     - ``turn_direction = 1``, no player tags and no open choice
 
-    Then the ``setup`` effects of the rules run (a ``set_turn`` there picks the
+    Then the ``setup.effects`` of the rules run (a ``set_turn`` there picks the
     first player) and ``public_state`` and ``available_actions`` are computed.
     ``interpreter=None`` means ``RuleInterpreter(state.config)``. If anything
     fails, *rng* is left as it was.
@@ -193,11 +193,11 @@ def start_game(
 def _run_setup(
     state: GameState, interpreter: RuleInterpreter, rng: random.Random
 ) -> GameState:
-    state = replace(state, vars=interpreter.rules.get("vars", {}))
-    effects = interpreter.rules.get("setup", ())
+    state = replace(state, vars=interpreter.rules.get("initial_vars", {}))
+    effects = interpreter.rules.get("setup", {}).get("effects", ())
     if not effects:
         return rules.refresh_view(state, interpreter)
-    result = interpreter.run(effects, state, rng=rng, path="rules.setup")
+    result = interpreter.run(effects, state, rng=rng, path="rules.setup.effects")
     state = result.state
     if result.plan is not None:
         state = replace(state, active_player_id=result.plan.target)

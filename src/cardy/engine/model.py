@@ -160,7 +160,7 @@ class Deck:
 
 def _default_public_state() -> Mapping[str, Any]:
     return freeze_custom_state(
-        {"draw_pile_count": None, "turn_direction": 1, "fields": {}}
+        {"draw_pile_count": None, "turn_direction": 1, "fields": ()}
     )
 
 

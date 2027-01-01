@@ -76,7 +76,8 @@ class AvailableAction:
 
     ``max_cards`` of ``0`` means the action takes no cards. ``params_schema``
     maps a parameter name to its description; it is only frozen here and is
-    checked when the config is loaded.
+    checked when the config is loaded. ``kind`` is ``"card_selection"`` or
+    ``"simple"``; ``style`` is ``"primary"`` or ``"secondary"``.
     """
 
     action_type: str
@@ -87,6 +88,8 @@ class AvailableAction:
     params_schema: Mapping[str, Mapping[str, Any]] = field(
         default_factory=_empty_mapping, hash=False
     )
+    kind: str = "simple"
+    style: str = "secondary"
 
     def __post_init__(self) -> None:
         if not self.action_type or not self.label:
@@ -108,6 +111,8 @@ class AvailableAction:
                 self.min_cards,
                 self.max_cards,
                 thaw(self.params_schema),
+                self.kind,
+                self.style,
             ),
         )
 
@@ -217,7 +222,9 @@ class GameStateProtocol(Protocol):
     The holder is ``pending_choice.player_id`` if a choice is open, otherwise
     ``active_player_id``. ``available_actions`` are the holder's only.
     ``public_state`` holds ``draw_pile_count`` (``None`` when the rules have no
-    draw pile), ``turn_direction`` (``1`` or ``-1``) and ``fields``.
+    draw pile), ``turn_direction`` (``1`` or ``-1``) and ``fields``: a tuple of
+    read-only ``{"key", "label", "value"}`` mappings in config order, empty
+    without a view.
     """
 
     @property

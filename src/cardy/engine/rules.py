@@ -4,8 +4,8 @@ All functions are pure: they never mutate *state*, they return a new
 ``GameState``, and they raise before producing anything.
 
 Every action runs through one pipeline, ``handle_action``, driven by the
-``rules`` of the game config: (1) guards, (2) dispatch, (3) effects on a copy
-of the rng, (4) ``turn_number`` and ``check_end``, (5) an open choice or the
+``rules`` of the game config: (1) checks of phase and player, (2) dispatch,
+(3) effects on a copy of the rng, (4) ``turn_number`` and ``check_end``, (5) an open choice or the
 turn plan, then ``public_state`` and ``available_actions``.
 
 End reasons written to ``GameState.end_reason``:
@@ -126,7 +126,7 @@ def handle_action(
         interpreter = RuleInterpreter(state.config)
     rules = interpreter.rules
 
-    # 1. Guards that hold for every action.
+    # 1. Checks that hold for every action.
     if state.phase is not GamePhase.PLAYING:
         raise InvalidActionError(
             f"Cannot play card while game is in phase {state.phase.value}."
@@ -146,11 +146,11 @@ def handle_action(
     cards: tuple[Card, ...] = ()
     names: dict[str, object] = {"player_id": action.player_id}
     if choosing:
-        choice_id, option = _chosen_option(state, rules, action)
-        effects = rules["choices"][choice_id]["effects"]
-        path = f"rules.choices.{choice_id}.effects"
-        label = option.get("label", option["value"])
-        names["option"] = option["value"]
+        choice_id, value = _chosen_option(state, rules, action)
+        effects = rules["choices"][choice_id]["on_resolve"]
+        path = f"rules.choices.{choice_id}.on_resolve"
+        summary = f"chose {value}"
+        names["choice"] = value
         counts = False
     else:
         spec = rules["actions"].get(action.action_type)
@@ -158,10 +158,10 @@ def handle_action(
             raise InvalidActionError(f"Unknown action type {action.action_type!r}.")
         cards = _chosen_cards(player, spec, action)
         names.update(_card_names(cards, _params(spec, action)))
-        _check_guards(interpreter, state, action.action_type, spec, names)
+        _validate(interpreter, state, action.action_type, spec, names)
         effects = spec["effects"]
         path = f"rules.actions.{action.action_type}.effects"
-        label = spec.get("label", action.action_type)
+        summary = spec["past_tense"]
         counts = spec.get("counts_as_turn", True)
 
     # 3. Run the effects on a copy of the rng.
@@ -181,7 +181,7 @@ def handle_action(
         player.username,
         action.action_type,
         shown,
-        f"{player.username}: {label}",
+        summary,
         details,
     )
     new = check_end(
@@ -220,14 +220,15 @@ def _public_part(
 
 def _chosen_option(
     state: GameState, rules: Mapping, action: GameAction
-) -> tuple[str, Mapping]:
+) -> tuple[str, str]:
+    """The open choice and the option that *action* picks."""
     choice_id = state.pending_choice.choice_id
     if set(action.payload) != {"choice_id", "value"}:
         raise InvalidActionError("A choice needs exactly choice_id and value.")
     if action.payload["choice_id"] != choice_id:
         raise InvalidActionError(f"The open choice is '{choice_id}'.")
     for option in rules["choices"][choice_id]["options"]:
-        if option["value"] == action.payload["value"]:
+        if option == action.payload["value"]:
             return choice_id, option
     raise InvalidActionError("That value is not one of the options.")
 
@@ -293,22 +294,23 @@ def _card_names(cards: tuple[Card, ...], params: Mapping) -> dict[str, object]:
     }
 
 
-def _check_guards(
+def _validate(
     interpreter: RuleInterpreter,
     state: GameState,
     action_type: str,
     spec: Mapping,
     names: Mapping[str, object],
 ) -> None:
-    for index, guard in enumerate(spec.get("guards", ())):
-        path = f"rules.actions.{action_type}.guards[{index}].check"
-        passed = interpreter.evaluate(guard["check"], state, names=names, path=path)
+    """Raise for the first ``validate`` entry of *spec* that does not hold."""
+    for index, entry in enumerate(spec.get("validate", ())):
+        path = f"rules.actions.{action_type}.validate[{index}].when"
+        passed = interpreter.evaluate(entry["when"], state, names=names, path=path)
         if not isinstance(passed, bool):
-            raise ExpressionEvalError("a guard needs true or false", path=path)
+            raise ExpressionEvalError("'when' needs true or false", path=path)
         if not passed:
-            card_error = guard.get("error") == InvalidCardError.code
+            card_error = entry.get("error_type") == "invalid_card"
             error = InvalidCardError if card_error else InvalidActionError
-            raise error(guard["message"])
+            raise error(entry["error_message"])
 
 
 def _planned_player(state: GameState, acting_id: str, plan: TurnPlan) -> str:
@@ -335,8 +337,8 @@ def refresh_view(
 ) -> GameState:
     """Return *state* with ``public_state`` and ``available_actions`` computed.
 
-    With ``strict=False`` a ``public_state_view`` field that fails is ``None``
-    instead of raising.
+    With ``strict=False`` a ``public_state_view`` field that fails has the
+    value ``None`` instead of raising.
     """
     return replace(
         state,
@@ -360,12 +362,12 @@ def _mentions(node: object, keys: tuple[str, ...], values: tuple[str, ...]) -> b
 def _public_state(
     state: GameState, interpreter: RuleInterpreter, strict: bool
 ) -> dict:
-    fields = {}
-    for name, expression in interpreter.rules.get("public_state_view", {}).items():
-        path = f"rules.public_state_view.{name}"
+    fields = []
+    for index, entry in enumerate(interpreter.rules.get("public_state_view", ())):
+        path = f"rules.public_state_view[{index}].value"
         try:
             # No acting player is named, so no hand can be read.
-            value = interpreter.evaluate(expression, state, path=path)
+            value = interpreter.evaluate(entry["value"], state, path=path)
             if value is not None and not isinstance(value, (bool, int, str)):
                 raise EffectError("needs null, a bool, an int or a string", path=path)
         except InterpreterError as error:
@@ -373,7 +375,7 @@ def _public_state(
                 raise
             _log.warning("Public field left empty: %s", error)
             value = None
-        fields[name] = value
+        fields.append({"key": entry["key"], "label": entry["label"], "value": value})
     draws = _mentions(interpreter.rules, ("do",), _DRAW_BLOCKS)
     return {
         "draw_pile_count": len(state.deck.cards) if draws else None,
@@ -403,7 +405,7 @@ def _available_actions(
         def allows(cards: tuple[Card, ...]) -> bool:
             names = {"player_id": player.player_id, **_card_names(cards, defaults)}
             try:
-                _check_guards(interpreter, state, action_type, spec, names)
+                _validate(interpreter, state, action_type, spec, names)
             except (InterpreterError, InvalidActionError, InvalidCardError):
                 return False
             return True
@@ -419,11 +421,25 @@ def _available_actions(
             playable = tuple(c.card_id for c in hand if any_card or allows((c,)))
             if not playable:
                 continue
-        label = spec.get("label", action_type)
+        kind = spec.get("kind", "card_selection" if most > 0 else "simple")
+        style = spec.get(
+            "style", "primary" if kind == "card_selection" else "secondary"
+        )
+        label = spec.get("label", _default_label(action_type, kind, most))
         found.append(
-            AvailableAction(action_type, label, playable, fewest, most, schema)
+            AvailableAction(
+                action_type, label, playable, fewest, most, schema, kind, style
+            )
         )
     return tuple(found)
+
+
+def _default_label(action_type: str, kind: str, most: int) -> str:
+    """The button text of an action that has no ``label``."""
+    words = [word[0].upper() + word[1:] for word in action_type.split("_") if word]
+    if kind == "card_selection":
+        words.append("Cards" if most > 1 else "Card")
+    return " ".join(words) or action_type
 
 
 def _check_play_cards(player: Player, action: GameAction) -> None:
