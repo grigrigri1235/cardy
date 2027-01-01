@@ -34,6 +34,7 @@ from cardy.contracts.errors import (
 from cardy.engine import rules, setup
 from cardy.engine.adapter import EngineAdapter, make_engine
 from cardy.engine.model import Card, GameState
+from cardy.interpreter.runtime import EffectRun, RuleInterpreter
 from tests.doubles.fake_engine_functions import FakeEngineFunctions
 
 ROUND_ONE = [("player-5", "Alice"), ("player-9", "Bob"), ("player-12", "Cara")]
@@ -457,6 +458,38 @@ def test_remove_unknown_player_after_start_raises_and_keeps_state(
 
 
 # --- CLI factory spec ----------------------------------------------------------
+
+
+def test_remove_player_draws_from_the_rng_of_this_game(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule_set = {
+        "actions": {"wait": {"effects": []}},
+        "triggers": {"on_player_removed": [{"do": "advance_turn"}]},
+    }
+    seen: list[object] = []
+    real_run = RuleInterpreter.run
+
+    def _run(self: RuleInterpreter, *args: Any, **kwargs: Any) -> EffectRun:
+        seen.append(kwargs["rng"].getstate())
+        result = real_run(self, *args, **kwargs)
+        result.rng.random()
+        return result
+
+    monkeypatch.setattr(RuleInterpreter, "run", _run)
+
+    def _two_removals() -> list[object]:
+        engine = make_engine(_config(rules=rule_set, shuffle_seed=7))
+        engine.start_game([*ROUND_ONE, *ROUND_TWO[:1]])
+        seen.clear()
+        engine.remove_player("player-5")
+        engine.remove_player("player-9")
+        return list(seen)
+
+    first, second = _two_removals(), _two_removals()
+
+    assert first == second
+    assert len(first) == 2 and first[0] != first[1]
 
 
 def test_engine_factory_spec_resolves_to_make_engine() -> None:

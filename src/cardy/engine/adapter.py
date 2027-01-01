@@ -126,7 +126,9 @@ class EngineAdapter:
         if self._has_hooks:
             new_state = rules.remove_player_with_hooks(previous, player_id, self._hooks)
         else:
-            new_state = rules.remove_player(previous, player_id)
+            new_state = rules.remove_player(
+                previous, player_id, self._interpreter, self._rng
+            )
         self._state = new_state
         return _to_result(
             previous, new_state, reason_if_not_ended=REASON_PLAYER_DISCONNECTED

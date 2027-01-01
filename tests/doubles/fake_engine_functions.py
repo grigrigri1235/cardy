@@ -113,7 +113,13 @@ class FakeEngineFunctions:
             )
         return replace(moved, active_player_id=ids[(idx + 1) % len(ids)])
 
-    def remove_player(self, state: GameState, player_id: str) -> GameState:
+    def remove_player(
+        self,
+        state: GameState,
+        player_id: str,
+        interpreter: Any = None,
+        rng: random.Random | None = None,
+    ) -> GameState:
         self.calls.append(("remove_player", state, player_id))
         ids = [p.player_id for p in state.players]
         if player_id not in ids:
