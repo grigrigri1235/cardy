@@ -26,7 +26,14 @@ from typing import Any
 from types import MappingProxyType
 
 from cardy.contracts.config import GameConfig
-from cardy.contracts.engine import GamePhase, LastAction, freeze_custom_state
+from cardy.contracts.engine import (
+    AvailableAction,
+    GamePhase,
+    LastAction,
+    PendingChoice,
+    freeze_custom_state,
+    thaw,
+)
 from cardy.contracts.errors import PlayerNotFoundError
 
 _UNSET: Any = object()
@@ -118,6 +125,10 @@ class Player:
     player_id: str
     username: str
     hand: Hand = Hand()
+    tags: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _coerce_to_tuple(self, "tags")
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,13 +158,10 @@ class Deck:
         return len(self.cards)
 
 
-def _thaw(value: Any) -> Any:
-    """Turn frozen mappings and tuples back into plain dicts and lists."""
-    if isinstance(value, Mapping):
-        return {k: _thaw(v) for k, v in value.items()}
-    if isinstance(value, tuple):
-        return [_thaw(v) for v in value]
-    return value
+def _default_public_state() -> Mapping[str, Any]:
+    return freeze_custom_state(
+        {"draw_pile_count": None, "turn_direction": 1, "fields": {}}
+    )
 
 
 def _rebuild_game_state(values: dict[str, Any]) -> GameState:
@@ -182,6 +190,11 @@ class GameState:
       from the hash. Change it with ``with_custom_state``.
     - ``last_action``: the most recent accepted action as a ``LastAction``, or
       ``None`` before the first one.
+    - ``public_state``: read-only public view (see ``GameStateProtocol``).
+    - ``available_actions``: what the holder may do now.
+    - ``pending_choice``: the open ``PendingChoice``, or ``None``.
+
+    ``card_display`` and ``game_name`` are read from ``config``.
     """
 
     config: GameConfig
@@ -197,17 +210,34 @@ class GameState:
         default_factory=lambda: freeze_custom_state({}), hash=False
     )
     last_action: LastAction | None = None
+    public_state: Mapping[str, Any] = field(
+        default_factory=_default_public_state, hash=False
+    )
+    available_actions: tuple[AvailableAction, ...] = ()
+    pending_choice: PendingChoice | None = None
+
+    @property
+    def card_display(self) -> Mapping[str, Any] | None:
+        # The config field is added by the config checks of #128.
+        return getattr(self.config, "card_display", None)
+
+    @property
+    def game_name(self) -> str:
+        return self.config.game_name
 
     def __reduce__(self) -> tuple[Any, ...]:
-        # mappingproxy cannot be pickled or deep-copied; rebuild custom_state
-        # from plain containers (the constructor freezes it again).
+        # mappingproxy cannot be pickled or deep-copied; rebuild the mappings
+        # from plain containers (the constructor freezes them again).
         values = {f.name: getattr(self, f.name) for f in fields(self)}
-        values["custom_state"] = _thaw(self.custom_state)
+        values["custom_state"] = thaw(self.custom_state)
+        values["public_state"] = thaw(self.public_state)
         return (_rebuild_game_state, (values,))
 
     def __post_init__(self) -> None:
         _coerce_to_tuple(self, "players")
+        _coerce_to_tuple(self, "available_actions")
         object.__setattr__(self, "custom_state", freeze_custom_state(self.custom_state))
+        object.__setattr__(self, "public_state", freeze_custom_state(self.public_state))
 
 
 def with_custom_state(state: GameState, updates: Mapping[str, Any]) -> GameState:
