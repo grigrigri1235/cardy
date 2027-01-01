@@ -94,7 +94,7 @@ cardy --bind-host 0.0.0.0
 cardy --ui web --bind-host 0.0.0.0
 ```
 
-The others join with the host machine's LAN IP and the game server's port.
+The others join with the host machine's LAN IP and the game server's port. With `0.0.0.0`, Cardy itself shows the address as `127.0.0.1`, so the host has to look up the LAN IP.
 
 ## Playing in the Console
 
@@ -320,7 +320,7 @@ Only `actions` is required.
 | Section | Meaning |
 |---|---|
 | `actions` | What a player can do: `label`, `min_cards`, `max_cards`, `guards` (conditions) and `effects`. |
-| `choices` | Questions to a player: `prompt`, `options` and `effects`. |
+| `choices` | Questions to a player: `prompt`, `options`, `effects`, and `on_cancel` for when the player leaves without answering. |
 | `setup` | Effects run after the deal. |
 | `vars` | Values the game remembers. |
 | `turn` | `skip_tagged` names a player tag whose holders miss their turns. |
