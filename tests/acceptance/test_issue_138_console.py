@@ -241,7 +241,12 @@ def test_card_without_short_label_shows_card_id_even_with_rank_and_suit(display:
 
 def test_hand_and_top_card_are_drawn_with_short_labels() -> None:
     top = card("k-7", "~ash~", ("rare",))
-    run = screen(state(table={"cards": [top], "top_card": top, "count": 1}))
+    pile = {"cards": [top], "top_card": top, "count": 1}
+    zones = {
+        "table_pile": {"layout": "stack", **pile},
+        "lantern_row": {"layout": "grid", "count": 2},
+    }
+    run = screen(state(table=pile, zones=zones))
     assert "Table Pile: 1 card(s) | Top Card: ~ash~" in run.text
     for number, label in enumerate(("~umami~", "~brine~", "~smoke~"), 1):
         assert f"  {number}. {label}" in run.text, f"hand card {number} should read {label}"
