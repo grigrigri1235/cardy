@@ -114,7 +114,7 @@ def serialize_state_for_player(
             "top_card": top_card,
             "count": len(state.table.cards),
         },
-        "last_action": serialize_last_action(getattr(state, "last_action", None)),
+        "last_action": serialize_last_action(state.last_action),
     }
     return _ensure_json_serializable(payload)
 
