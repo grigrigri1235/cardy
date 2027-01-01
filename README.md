@@ -17,7 +17,7 @@ The rules live in the `rules` section of the config file. Cardy checks them and 
 | [`configs/president.json`](configs/president.json) | President | 2-4 |
 | [`configs/taki.json`](configs/taki.json) | Taki Core, the basic game of Taki | 2-4 |
 
-In every game the first player to empty their hand wins. A game also ends when fewer than 2 players are left.
+In each of these games the first player to empty their hand wins. A game also ends when fewer than 2 players are left.
 
 ## Prerequisites
 
@@ -288,7 +288,7 @@ This is a complete config for a small game. Save it as `configs/shapes.json` and
 | `min_players`, `max_players` | Required. At least 2. |
 | `game_name` | Name of the game. Default: `cardy`. |
 | `end_condition` | Only `"empty_hand"`, the default. |
-| `max_turns` | Turn limit, or `null` for none. |
+| `max_turns` | Turn limit, or `null` for none. At the limit the player with the fewest cards wins, and a tie is a draw. |
 | `shuffle_seed` | Integer for a repeatable shuffle, or `null` for a random one. |
 | `deck` | A list of cards, each an object of text attributes, or `{"groups": [...]}`. `null` gives blank cards. |
 | `card_display` | How cards look. See below. |
@@ -330,7 +330,7 @@ Only `actions` is required.
 
 The effects are `move_cards`, `clear_pile`, `draw_cards`, `recycle_pile`, `deal_to_pile`, `set_var`, `add_player_tag`, `remove_player_tag`, `clear_all_player_tags`, `repeat_turn`, `set_turn`, `advance_turn`, `skip_turns`, `reverse_direction`, `request_choice` and `clear_choice`. An effect can also be `{"if": ..., "then": [...], "else": [...]}`. The shipped configs are examples.
 
-A mistake in the config is reported when you host, with the place in the file.
+The console reports a mistake in the config when you host, and names the field or the place. The web page leaves a file that does not load out of its list. If your game is missing there, host it from the console to see why.
 
 ## Running Tests
 
@@ -349,7 +349,7 @@ Planned for Sprint 4:
 - The `Taki` and `Super Taki` cards: playing a sequence of cards of one color in a single turn, and closing it.
 - Stacking `+2` cards.
 - The `King` and `+3` cards.
-- A more polished interface: graphic design, animations and "play again" from the web page.
+- A more polished interface: graphic design, animations, a console lobby that refreshes by itself, and "play again" from the web page.
 - Hardening for the final submission.
 
 ## License
