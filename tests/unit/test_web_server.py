@@ -6,18 +6,20 @@ import json
 import socket
 import threading
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 pytest.importorskip("starlette")
 pytest.importorskip("uvicorn")
-pytest.importorskip("httpx")
+httpx = pytest.importorskip("httpx")
 
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from cardy.ui.web import server
-from cardy.ui.web.session import BridgeError
+from cardy.ui.web.session import BridgeError, WebSessionBridge
+from tests.doubles.fake_engine import FakeGameEngine
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "secret-token"
@@ -200,12 +202,77 @@ def test_websocket_messages(bridge):
             send(data)
             assert ws.receive_json()["payload"]["code"] == "INVALID_WS_MESSAGE"
         ws.send_json({"type": "START_GAME"})
-        ws.send_text("x" * (server.MAX_MESSAGE_BYTES + 1))
+        ws.send_text("x" * (server.MAX_WS_MESSAGE_BYTES + 1))
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_text()
     assert exc.value.code == 1009
     assert bridge.calls == [("send", {"type": "START_GAME"})]
     assert bridge.browsers == []
+
+
+def test_oversized_action_over_real_server_keeps_socket_and_game(monkeypatch):
+    connect_ws = pytest.importorskip("websockets.sync.client").connect
+    servers, urls, printed = [], [], threading.Event()
+    real_run = server.uvicorn.Server.run
+
+    def run(self, sockets=None):
+        servers.append(self)
+        real_run(self, sockets=sockets)
+
+    def output(line):
+        urls.append(line.removeprefix("Cardy web UI: "))
+        printed.set()
+
+    monkeypatch.setattr(server.uvicorn.Server, "run", run)
+    thread = threading.Thread(
+        target=server.run_web_app,
+        kwargs={
+            "engine_factory": lambda config: FakeGameEngine(),
+            "open_browser": False,
+            "output_fn": output,
+            "config_dir": ROOT / "configs",
+        },
+        daemon=True,
+    )
+    thread.start()
+    guest = WebSessionBridge()
+    try:
+        assert printed.wait(5)
+        url = urlsplit(urls[0])
+        origin = f"http://{url.netloc}"
+        token = parse_qs(url.query)["token"][0]
+        info = httpx.post(
+            f"{origin}/api/host",
+            json={"config": "sample.json", "username": "ann"},
+            headers={"X-Cardy-Token": token, "Origin": origin},
+        ).json()
+        guest.join(info["host"], info["port"], "bob")
+        with connect_ws(f"ws://{url.netloc}/ws?{url.query}", origin=origin) as ws:
+
+            def until(msg_type):
+                while True:
+                    message = json.loads(ws.recv(timeout=5))
+                    if message["type"] == msg_type:
+                        return message["payload"]
+
+            def play(card_id):
+                action = {"action_type": "play", "payload": {"card_ids": [card_id]}}
+                ws.send(json.dumps({"type": "ACTION", "payload": action}))
+
+            ws.send(json.dumps({"type": "START_GAME"}))
+            until("STATE_UPDATE")
+            # Over the TCP frame limit, but under the socket's hard limit.
+            for size in (server.MAX_MESSAGE_BYTES, 200_000):
+                play("x" * size)
+                assert until("ERROR")["code"] == "INVALID_WS_MESSAGE"
+            play("c-0-0")
+            until("STATE_UPDATE")
+    finally:
+        guest.disconnect()
+        if servers:
+            servers[0].should_exit = True
+        thread.join(10)
+    assert not thread.is_alive()
 
 
 def test_shutdown_without_a_browser(bridge):
@@ -240,7 +307,7 @@ def test_run_prints_opens_and_ends_on_ctrl_c(monkeypatch):
     monkeypatch.setattr(server.webbrowser, "open", opened.append)
     assert server.run_web_app(output_fn=lines.append) == 0
     (host, port), limit = seen[0]
-    assert host == "127.0.0.1" and limit == server.MAX_MESSAGE_BYTES
+    assert host == "127.0.0.1" and limit == server.MAX_WS_MESSAGE_BYTES
     assert lines[0].startswith(f"Cardy web UI: http://127.0.0.1:{port}/?token=")
     assert opened == [lines[0].removeprefix("Cardy web UI: ")]
 

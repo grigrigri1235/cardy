@@ -32,8 +32,11 @@ from cardy.ui.web.session import BridgeError, WebSessionBridge
 
 HOST = "127.0.0.1"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-# Largest request body or browser message that is read.
+# Largest request body that is read.
 MAX_MESSAGE_BYTES = 64 * 1024
+# Hard limit for a browser message; above it the socket closes. It is far above
+# the TCP frame limit, so a message that is merely too big gets an ERROR.
+MAX_WS_MESSAGE_BYTES = 1024 * 1024
 # Set explicitly: some systems map .js to a type that browsers refuse.
 _MEDIA_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
 
@@ -297,7 +300,7 @@ def create_app(
                     return
                 text = event.get("text")
                 data = text if text is not None else event.get("bytes") or b""
-                if len(data) > MAX_MESSAGE_BYTES:
+                if len(data) > MAX_WS_MESSAGE_BYTES:
                     await ws.close(1009)
                     return
                 message = None  # the bridge answers this with an error
@@ -416,7 +419,7 @@ def run_web_app(
                     app,
                     log_level="warning",
                     access_log=False,  # request lines carry the token
-                    ws_max_size=MAX_MESSAGE_BYTES,
+                    ws_max_size=MAX_WS_MESSAGE_BYTES,
                     timeout_graceful_shutdown=2,
                 )
             )
