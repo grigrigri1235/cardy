@@ -138,6 +138,17 @@ def test_host_join_and_session_info_answers(program):
     assert info == {"connected": True, "game_name": None, **joined}
 
 
+def test_join_answers_when_the_bridge_names_no_game(program, monkeypatch):
+    app = program()
+    joined = {
+        "player_id": "p2", "username": "Bob", "host": "127.0.0.1", "port": 1,
+        "join_address": "127.0.0.1:1", "is_host": False,
+    }
+    monkeypatch.setattr(app.bridge, "join", lambda *args: {"connected": True, **joined})
+    response = app.join({"host": "127.0.0.1", "port": 1})
+    assert (response.status_code, response.json()) == (200, joined)
+
+
 def test_only_a_listed_path_is_hosted(program, config_dir):
     app = program()
     for path in (

@@ -308,7 +308,7 @@ def create_web_app(
             _port_field(data, "port", 1),
             _field(data, "username", str),
         )
-        del info["game_name"]  # only the host's answer names the game
+        info.pop("game_name", None)  # only the host's answer names the game
         return JSONResponse(info)
 
     async def disconnect(request: Request) -> Response:
