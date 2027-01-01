@@ -357,3 +357,41 @@ def test_a_removal_does_not_fail_because_of_faulty_rules() -> None:
     new = rules.remove_player(_state({"actions": {}}), "p2")
     assert [p.player_id for p in new.players] == ["p1", "p3"]
     assert new.available_actions == ()
+
+
+# --- last_action only names public cards (#133) --------------------------------
+
+
+def _playing(*effects: dict) -> dict:
+    play = {"min_cards": 0, "max_cards": 2, "effects": list(effects)}
+    return {"actions": {"play": play}}
+
+
+def _recorded(*effects: dict) -> tuple[list[str], dict]:
+    new = _act(_state(_playing(*effects)), "play", card_ids=["a2", "a1"])
+    with pytest.raises(TypeError):
+        new.last_action.details["card_ids"] = ()
+    return [c.card_id for c in new.last_action.cards], dict(new.last_action.details)
+
+
+@pytest.mark.parametrize(
+    "effects",
+    [
+        ({"do": "repeat_turn"},),
+        ({"do": "move_cards", "to": "deck"},),
+        ({"do": "move_cards"}, {"do": "move_cards", "from": "table", "to": "hand", "player": "'p2'"}),
+    ],
+)
+def test_cards_left_in_a_hand_or_the_deck_are_not_recorded(effects: tuple) -> None:
+    assert _recorded(*effects) == ([], {"card_ids": ()})
+
+
+def test_only_the_hidden_cards_are_left_out() -> None:
+    to_deck = {"do": "move_cards", "cards": "[first(cards)]", "to": "deck"}
+    rest = {"do": "move_cards", "cards": "without(cards, first(cards))"}
+    assert _recorded(to_deck, rest) == (["a1"], {"card_ids": ("a1",)})
+
+
+def test_cards_cleared_from_the_table_are_still_recorded() -> None:
+    effects = ({"do": "move_cards"}, {"do": "clear_pile", "pile": "table"})
+    assert _recorded(*effects) == (["a2", "a1"], {"card_ids": ("a2", "a1")})

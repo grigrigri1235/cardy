@@ -180,14 +180,6 @@ def handle_action(
         counts = spec.get("counts_as_turn", True)
 
     # 3. Run the effects on a copy of the rng.
-    record = LastAction(
-        player.player_id,
-        player.username,
-        action.action_type,
-        cards,
-        f"{player.username}: {label}",
-        action.payload,
-    )
     result = interpreter.run(
         effects,
         replace(state, pending_choice=None),
@@ -198,6 +190,15 @@ def handle_action(
     )
 
     # 4. Count the turn first, so ``max_turns`` sees it, then check the end.
+    shown, details = _public_part(result.state, cards, action.payload)
+    record = LastAction(
+        player.player_id,
+        player.username,
+        action.action_type,
+        shown,
+        f"{player.username}: {label}",
+        details,
+    )
     new = check_end(
         replace(
             result.state,
@@ -217,6 +218,19 @@ def handle_action(
     if rng is not None:
         rng.setstate(result.rng.getstate())
     return new
+
+
+def _public_part(
+    state: GameState, cards: tuple[Card, ...], payload: Mapping
+) -> tuple[tuple[Card, ...], Mapping]:
+    """*cards* and *payload* without the cards now in a hand or in the deck."""
+    hidden = {card.card_id for card in state.deck.cards}
+    for player in state.players:
+        hidden.update(card.card_id for card in player.hand.cards)
+    shown = tuple(card for card in cards if card.card_id not in hidden)
+    if len(shown) == len(cards):
+        return cards, payload
+    return shown, {**payload, "card_ids": tuple(card.card_id for card in shown)}
 
 
 def _chosen_option(
